@@ -1,0 +1,19 @@
+# State and downloads, not source. The star matters: ignore a folder's CONTENTS, never the
+# folder, or the .gitkeep re-include below can never work (git does not descend into an ignored folder).
+data/nexora.db*
+data/avatars/*
+data/chat-files/*
+data/docs/*
+data/docs-deleted/*
+data/archive/*
+data/file-backups/*
+data/activity.log
+data/*.json
+data/*.env
+__pycache__/
+*.pyc
+.nexora-secrets
+.env
+lib/mediapipe/
+# Keeps every data subfolder alive in a clone: git does not track empty directories.
+!data/*/.gitkeep

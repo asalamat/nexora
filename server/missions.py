@@ -1,0 +1,591 @@
+"""Missions: an objective, planned into steps, run as cards on the Hermes board."""
+import json
+import re
+import sqlite3
+import threading
+import time
+from pathlib import Path
+
+import chat
+import docs
+import hermesctl
+import roster
+import store
+
+LIMITS = {"time": [15, 30, 60, 120, 240, 480], "steps": [2, 3, 4, 5, 6, 8]}
+LENGTHS = {"short": "about 150 to 250 words", "medium": "about 400 to 600 words",
+           "long": "about 900 to 1300 words"}
+ACTIONS = ("approve", "accept", "send_back", "replan", "stop", "cancel", "clear")
+ID_RE = re.compile(r"^NX-[0-9]{4,6}$")
+OPEN_CARD = ("triage", "todo", "ready", "running", "scheduled", "review")
+RETRY_CAP = 3
+POLL_S = 20
+TERMINAL = ("delivered", "stopped", "cancelled")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS missions(
+  id TEXT PRIMARY KEY, num INTEGER NOT NULL, name TEXT, objective TEXT NOT NULL, status TEXT NOT NULL,
+  created_at REAL NOT NULL, planned_at REAL, started_at REAL, completed_at REAL, delivered_at REAL,
+  result TEXT, error TEXT, max_steps INTEGER NOT NULL, max_turns INTEGER NOT NULL DEFAULT 20,
+  time_limit_min INTEGER NOT NULL, review INTEGER NOT NULL DEFAULT 1, length TEXT NOT NULL DEFAULT 'medium',
+  priority TEXT, deadline TEXT, team TEXT NOT NULL DEFAULT '[]', auto_team INTEGER NOT NULL DEFAULT 1,
+  cleared_at REAL);
+CREATE TABLE IF NOT EXISTS mission_steps(
+  id INTEGER PRIMARY KEY, mission_id TEXT NOT NULL, idx INTEGER NOT NULL, agent TEXT NOT NULL,
+  title TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'task', status TEXT NOT NULL DEFAULT 'pending',
+  started_at REAL, completed_at REAL, needs TEXT NOT NULL DEFAULT '[]', card TEXT,
+  summary TEXT, doc TEXT, error TEXT);
+CREATE INDEX IF NOT EXISTS mission_steps_m ON mission_steps(mission_id, idx);
+CREATE TABLE IF NOT EXISTS mission_events(
+  id INTEGER PRIMARY KEY, mission_id TEXT NOT NULL, ts REAL NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS mission_events_m ON mission_events(mission_id, id);
+"""
+
+# Mutations by the watcher and by the verbs must not interleave: a tick that
+# reads a mission half way through approve would see cards that are not there yet.
+_mlock = threading.RLock()
+
+
+def _ev(mid, kind, text):
+    # Every change appends a plain sentence, because the dashboard replays them
+    # and "planning failed" is not a useful thing to read three days later.
+    store.execute("INSERT INTO mission_events(mission_id,ts,kind,text) VALUES(?,?,?,?)",
+                  (mid, time.time(), kind, text))
+
+
+def _set(mid, **kw):
+    cols = ", ".join("%s=?" % k for k in kw)
+    store.execute("UPDATE missions SET %s WHERE id=?" % cols, tuple(kw.values()) + (mid,))
+
+
+def _mission(mid):
+    return store.one("SELECT * FROM missions WHERE id=?", (mid,))
+
+
+def _steps(mid):
+    return store.query("SELECT * FROM mission_steps WHERE mission_id=? ORDER BY idx", (mid,))
+
+
+def can_answer(profile):
+    """A profile created without the login takes a card and dies on it, and the
+    board retries it all night. Check before the plan is accepted, not after."""
+    home = roster._home(profile)
+    try:
+        if (home / "auth.json").stat().st_size > 2:
+            return True
+    except OSError:
+        pass
+    env = roster._read(home / ".env")
+    return bool(re.search(r"^[A-Z0-9_]*(API_KEY|TOKEN)=\S+", env, re.M))
+
+
+def _agents():
+    return roster.roster()["agents"]
+
+
+# -- serialisation -------------------------------------------------------------
+def _public(m, with_children=True):
+    now = time.time()
+    steps = _steps(m["id"])
+    codes = json.loads(m["team"] or "[]") or sorted({s["agent"] for s in steps})
+    by_code = {a["code"]: a for a in _agents()}
+    left = None
+    if m["status"] == "running" and m["started_at"]:
+        left = max(0, int(m["started_at"] + m["time_limit_min"] * 60 - now))
+    out = {k: m[k] for k in ("id", "name", "objective", "status", "created_at", "planned_at", "started_at",
+                             "completed_at", "delivered_at", "result", "error", "max_steps", "max_turns",
+                             "time_limit_min", "priority", "deadline", "length")}
+    out.update({"review": bool(m["review"]), "time_left_s": left, "team": codes,
+                "agents": [{"code": c, "name": by_code[c]["name"], "short": by_code[c]["short"]}
+                           for c in codes if c in by_code],
+                "steps": [{"idx": s["idx"], "title": s["title"], "agent": s["agent"], "type": s["type"],
+                           "status": s["status"], "started_at": s["started_at"], "completed_at": s["completed_at"],
+                           "needs": json.loads(s["needs"] or "[]")} for s in steps]})
+    if with_children:
+        out["events"] = [{"ts": e["ts"], "kind": e["kind"], "text": e["text"]} for e in
+                         store.query("SELECT * FROM mission_events WHERE mission_id=? ORDER BY id DESC LIMIT 200", (m["id"],))]
+    return out
+
+
+# -- planning ------------------------------------------------------------------
+def _fence_strip(t):
+    t = re.sub(r"```[a-zA-Z]*", "", t)
+    a, b = t.find("["), t.rfind("]")
+    return t[a:b + 1] if a != -1 and b > a else t
+
+
+def _parse_plan(reply, allowed, max_steps):
+    """Returns (steps, problem). Parsed defensively: a plan that names a
+    seat that does not exist, or has too many steps, is rejected whole."""
+    try:
+        raw = json.loads(_fence_strip(reply))
+    except ValueError:
+        return None, "the planner's answer was not valid JSON"
+    if not isinstance(raw, list) or not raw:
+        return None, "the planner's answer was not a list of steps"
+    if len(raw) > max_steps:
+        return None, "the plan had %d steps and the limit is %d" % (len(raw), max_steps)
+    by_key = {}
+    for a in allowed:
+        for k in (a["code"], a["short"], a["name"]):
+            by_key[k.lower()] = a["code"]
+    out = []
+    for i, it in enumerate(raw):
+        if not isinstance(it, dict) or not isinstance(it.get("title"), str) or not it["title"].strip():
+            return None, "step %d had no title" % (i + 1)
+        code = by_key.get(str(it.get("agent", "")).strip().lower())
+        if not code:
+            return None, "step %d named an agent that is not on the crew: %r" % (i + 1, it.get("agent"))
+        needs = [n for n in (it.get("needs") or []) if isinstance(n, int) and 0 <= n < i]
+        out.append({"agent": code, "title": it["title"].strip()[:200], "needs": sorted(set(needs))})
+    return out, None
+
+
+def _plan(mid):
+    try:
+        m = _mission(mid)
+        agents = _agents()
+        team = json.loads(m["team"] or "[]")
+        pool = [a for a in agents if a["present"] and can_answer(a["profile"])]
+        allowed = [a for a in pool if a["code"] in team] if (team and not m["auto_team"]) else pool
+        orch = next((a for a in agents if a["profile"] == "default"), agents[0])
+        if not allowed:
+            allowed = [orch]
+        roster_txt = "\n".join("- %s (%s): %s" % (a["code"], a["short"], a["role"] or "general work") for a in allowed)
+        prompt = (
+            "Plan this mission as a JSON list of at most %d steps. Reply with the JSON list only, no prose.\n"
+            "Each step is {\"agent\": <code>, \"title\": <one sentence>, \"needs\": [<zero based indexes of earlier "
+            "steps this one waits on>]}.\nUse only these agents:\n%s\n\nMission: %s\nObjective: %s"
+            % (m["max_steps"], roster_txt, m["name"] or "", m["objective"]))
+        steps, problem = None, None
+        try:
+            reply, _ = chat.ask(orch["code"], prompt, suffix="-mission")
+            steps, problem = _parse_plan(reply, allowed, m["max_steps"])
+        except RuntimeError as e:
+            problem = "the planner could not be reached (%s)" % e
+        with _mlock:
+            cur = _mission(mid)
+            if not cur or cur["status"] != "planning":
+                return  # replanned or cancelled while this ran
+            if steps is None:
+                _ev(mid, "plan", "The plan could not be used (%s), so one step was made for %s with the objective as its title."
+                    % (problem, orch["short"]))
+                steps = [{"agent": orch["code"], "title": m["objective"][:200], "needs": []}]
+            for i, s in enumerate(steps):
+                store.execute("INSERT INTO mission_steps(mission_id,idx,agent,title,needs) VALUES(?,?,?,?,?)",
+                              (mid, i, s["agent"], s["title"], json.dumps(s["needs"])))
+            _set(mid, status="awaiting_approval", planned_at=time.time(),
+                 team=json.dumps(sorted({s["agent"] for s in steps})))
+            _ev(mid, "planned", "Planned %d step%s. Waiting for your approval; nothing has started."
+                % (len(steps), "" if len(steps) == 1 else "s"))
+    except Exception as e:  # a planning thread must never die silently
+        import traceback
+        traceback.print_exc()
+        _set(mid, status="stopped", error="Planning crashed: %s" % e)
+        _ev(mid, "error", "Planning crashed: %s" % e)
+
+
+def _start_plan(mid):
+    threading.Thread(target=_plan, args=(mid,), daemon=True, name="plan-" + mid).start()
+
+
+# -- the board -----------------------------------------------------------------
+def _board_ro():
+    return sqlite3.connect("file:%s?mode=ro" % (roster.HERMES / "kanban.db"), uri=True, timeout=5)
+
+
+def _depth_share(steps, limit_min):
+    """This step's share of the time: the limit over the longest chain of steps
+    that wait on one another."""
+    depth = {}
+    for s in steps:
+        needs = json.loads(s["needs"] or "[]")
+        depth[s["idx"]] = 1 + max([depth.get(n, 0) for n in needs] or [0])
+    return max(1, limit_min // max(depth.values() or [1]))
+
+
+def _brief(m, s, steps, agent):
+    share = _depth_share(steps, m["time_limit_min"])
+    return (
+        'You are working in the NEXORA mission "%s" (%s).\n\nMission objective: %s\n\nYour step (%d of %d): %s\n\n'
+        "Write your work as deliverable.md in this card's workspace, %s long. Close your reply with one paragraph "
+        "that ends with the path of that file.\n\nTime: the whole mission has %d minutes, counted from approval. "
+        "Your step's share is about %d minutes.\n\nIf earlier steps handed you results, they are in your context."
+        % (m["name"] or m["objective"][:60], m["id"], m["objective"], s["idx"] + 1, len(steps), s["title"],
+           LENGTHS.get(m["length"], LENGTHS["medium"]), m["time_limit_min"], share))
+
+
+def _card_id(out):
+    try:
+        a = out.index("{")
+        return json.loads(out[a:]).get("id")
+    except (ValueError, AttributeError):
+        mm = re.search(r"\bt_[0-9a-f]{6,}\b", out)
+        return mm.group(0) if mm else None
+
+
+def _create_card(m, s, steps, parent_cards, note=None):
+    ag = next((a for a in _agents() if a["code"] == s["agent"]), None)
+    if not ag:
+        raise hermesctl.CtlError("agent %s is no longer on the crew" % s["agent"])
+    args = ["kanban", "create", hermesctl.Text("[%s] %s" % (m["id"], s["title"])), "--assignee", ag["profile"],
+            "--created-by", "nexora", "--max-runtime", "%dm" % m["time_limit_min"], "--json", "--body-file", "-"]
+    for p in parent_cards:
+        args += ["--parent", p]
+    body = _brief(m, s, steps, ag) + ("\n\nOwner's note for this revision: %s" % note if note else "")
+    rc, out, err = hermesctl.run(args, input=body)
+    cid = _card_id(out)
+    if rc != 0 or not cid:
+        raise hermesctl.CtlError((err or out).strip()[-300:] or "hermes kanban create failed")
+    return cid
+
+
+def _close_cards(mid):
+    """For every open card, IN THIS ORDER: reclaim (kills the worker), assign to
+    none, archive. Assigning none to a card that is still running is silently
+    ignored, and reclaim alone does not unassign, so any other order leaves the
+    card archived and still owned by an agent. Three calls, never int(): ids are
+    opaque strings."""
+    for s in _steps(mid):
+        c = s["card"]
+        if not c or s["status"] in ("done", "failed", "skipped") and not _card_open(c):
+            continue
+        for verb in (["kanban", "reclaim", c], ["kanban", "assign", c, "none"], ["kanban", "archive", c]):
+            try:
+                hermesctl.run(verb)
+            except hermesctl.CtlError:
+                pass  # reclaim on a card that is not running fails; the next two still matter
+
+
+def _card_open(cid):
+    try:
+        c = _board_ro()
+        try:
+            r = c.execute("SELECT status FROM tasks WHERE id=?", (cid,)).fetchone()
+        finally:
+            c.close()
+        return bool(r and r[0] in OPEN_CARD)
+    except sqlite3.Error:
+        return True
+
+
+def _find_doc(task_id, ws):
+    """deliverable.md, else the largest .md, in the workspace OR where Hermes
+    moves a finished card's folder (kanban/attachments/<card>)."""
+    dirs = ([Path(ws)] if ws else []) + [roster.HERMES / "kanban" / "attachments" / task_id]
+    for d in dirs:
+        try:
+            if (d / "deliverable.md").is_file():
+                return (d / "deliverable.md").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    best = None
+    for d in dirs:
+        try:
+            for p in d.rglob("*.md"):
+                if p.is_file() and (best is None or p.stat().st_size > best.stat().st_size):
+                    best = p
+        except OSError:
+            continue
+    return best.read_text(encoding="utf-8", errors="replace") if best else None
+
+
+def _clean(t):
+    return (t or "").replace("**", "").replace("—", " - ").replace("–", "-")
+
+
+def _report(m, steps):
+    """The mission's result, built from the step documents. Written the way the
+    Docs reader reads: a blank line around every heading and list item."""
+    names = {a["code"]: a["short"] for a in _agents()}
+    out = ["# %s" % _clean(m["name"] or m["objective"][:60]), "", "## Summary", ""]
+    for i, s in enumerate(steps, 1):
+        first = _clean((s["summary"] or s["error"] or "No summary was written.").strip().splitlines()[0][:240]) \
+            if (s["summary"] or s["error"]) else "No summary was written."
+        out += ["%d. %s: %s" % (i, names.get(s["agent"], s["agent"]), first), ""]
+    for i, s in enumerate(steps, 1):
+        out += ["## Step %d: %s" % (i, _clean(s["title"])), "", "By %s." % names.get(s["agent"], s["agent"]), ""]
+        if s["status"] == "failed":
+            out += ["This step failed: %s" % _clean(s["error"] or "no reason was recorded."), ""]
+        elif s["doc"]:
+            out += [_clean(s["doc"]).strip(), ""]
+        else:
+            out += ["This step wrote nothing.", ""]
+    return "\n".join(out).strip() + "\n"
+
+
+def _stop(m, status, why):
+    _close_cards(m["id"])
+    _set(m["id"], status=status, completed_at=time.time(), error=why if status == "stopped" else None)
+    _ev(m["id"], status, why)
+    store.audit("operator", "mission." + status, {"id": m["id"], "why": why})
+
+
+def _finish(m, steps):
+    now = time.time()
+    # A step whose card has finished by now: look once more for its document
+    # before the report is composed.
+    report = _report(m, steps)
+    final = "review" if m["review"] else "delivered"
+    _set(m["id"], status=final, result=report, completed_at=now, delivered_at=now if final == "delivered" else None)
+    first = next((a for a in _agents() if a["profile"] == "default"), None)
+    docs.file_mission(m["id"], (first or {"code": "YOU"})["code"], m["name"] or m["objective"][:60], report,
+                      "In review" if final == "review" else "Delivered")
+    _ev(m["id"], final, "All steps are finished. The report is %s." %
+        ("ready for your review" if final == "review" else "delivered"))
+
+
+def _tick():
+    with _mlock:
+        for m in store.query("SELECT * FROM missions WHERE status='running'"):
+            try:
+                _watch(m)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+
+
+def _watch(m):
+    steps = _steps(m["id"])
+    now = time.time()
+    if m["started_at"] and now > m["started_at"] + m["time_limit_min"] * 60:
+        return _stop(m, "stopped", "The time limit of %d minutes was reached." % m["time_limit_min"])
+    try:
+        c = _board_ro()
+    except sqlite3.Error:
+        return
+    try:
+        for s in steps:
+            if not s["card"] or s["status"] in ("done", "failed", "skipped"):
+                continue
+            t = c.execute("SELECT status, started_at, completed_at, workspace_path, consecutive_failures, "
+                          "last_failure_error FROM tasks WHERE id=?", (s["card"],)).fetchone()
+            if not t:
+                continue
+            status, started, completed, ws, fails, lerr = t
+            runs = c.execute("SELECT summary, outcome, error FROM task_runs WHERE task_id=? ORDER BY id", (s["card"],)).fetchall()
+            crashes = sum(1 for r in runs if r[1] in ("crashed", "timed_out", "spawn_failed", "gave_up"))
+            # A crashed card does not stay crashed: the dispatcher requeues it, so a
+            # step already marked failed could run a third time. Count and cap.
+            if status in OPEN_CARD and max(crashes, fails or 0) >= RETRY_CAP:
+                _ev(m["id"], "error", "Step %d crashed %d times, so the mission was stopped instead of retrying." % (s["idx"] + 1, RETRY_CAP))
+                return _stop(m, "stopped", "Step %d (%s) crashed %d times." % (s["idx"] + 1, s["title"], RETRY_CAP))
+            if status == "done":
+                summary = next((r[0] for r in reversed(runs) if r[0]), None)
+                doc = _find_doc(s["card"], ws)
+                store.execute("UPDATE mission_steps SET status='done', completed_at=?, summary=?, doc=? WHERE id=?",
+                              (completed or now, summary, doc, s["id"]))
+                _ev(m["id"], "step", "Step %d finished: %s" % (s["idx"] + 1, s["title"]))
+            elif status == "blocked" or status == "archived":
+                err = lerr or next((r[2] for r in reversed(runs) if r[2]), None) or "The card was %s." % status
+                store.execute("UPDATE mission_steps SET status='failed', completed_at=?, error=? WHERE id=?",
+                              (now, err[:400], s["id"]))
+                _ev(m["id"], "step", "Step %d failed: %s" % (s["idx"] + 1, err[:200]))
+            elif (status == "running" or started) and s["status"] != "running":
+                store.execute("UPDATE mission_steps SET status='running', started_at=? WHERE id=?",
+                              (started or now, s["id"]))
+                _ev(m["id"], "step", "Step %d started: %s" % (s["idx"] + 1, s["title"]))
+    finally:
+        c.close()
+    steps = _steps(m["id"])
+    # A step that waits on a failed one can never run: close it out so the
+    # mission does not wait for it for ever.
+    failed = {s["idx"] for s in steps if s["status"] in ("failed", "skipped")}
+    for s in steps:
+        if s["status"] in ("pending", "running") and set(json.loads(s["needs"] or "[]")) & failed:
+            for verb in (["kanban", "reclaim", s["card"]], ["kanban", "assign", s["card"], "none"], ["kanban", "archive", s["card"]]):
+                if s["card"]:
+                    try:
+                        hermesctl.run(verb)
+                    except hermesctl.CtlError:
+                        pass
+            store.execute("UPDATE mission_steps SET status='skipped', completed_at=?, error=? WHERE id=?",
+                          (now, "Skipped because a step it depended on failed.", s["id"]))
+            failed.add(s["idx"])
+            _ev(m["id"], "step", "Step %d was skipped because a step it depends on failed." % (s["idx"] + 1))
+    steps = _steps(m["id"])
+    if steps and all(s["status"] in ("done", "failed", "skipped") for s in steps):
+        _finish(m, steps)
+
+
+def _loop():
+    while True:
+        time.sleep(POLL_S)
+        try:
+            _tick()
+        except Exception:
+            import traceback
+            traceback.print_exc()
+
+
+# -- verbs ---------------------------------------------------------------------
+def _approve(m, ApiError):
+    steps = _steps(m["id"])
+    if not steps:
+        raise ApiError(400, "This mission has no steps to run")
+    _set(m["id"], status="running", started_at=time.time(), error=None)
+    cards, placed, failed = {}, 0, set()
+    for s in steps:
+        needs = json.loads(s["needs"] or "[]")
+        if set(needs) & failed:
+            store.execute("UPDATE mission_steps SET status='skipped', error=? WHERE id=?",
+                          ("Skipped because a step it depended on could not be placed.", s["id"]))
+            failed.add(s["idx"])
+            continue
+        try:
+            cid = _create_card(m, s, steps, [cards[n] for n in needs if n in cards])
+            cards[s["idx"]] = cid
+            placed += 1
+            store.execute("UPDATE mission_steps SET card=?, status='pending' WHERE id=?", (cid, s["id"]))
+        except hermesctl.CtlError as e:
+            # No card means nothing to watch: left alone, the mission would wait for ever.
+            store.execute("UPDATE mission_steps SET status='failed', error=? WHERE id=?", (str(e)[:400], s["id"]))
+            failed.add(s["idx"])
+            _ev(m["id"], "error", "Step %d could not be placed on the board: %s" % (s["idx"] + 1, e))
+    if placed == 0:
+        _stop(_mission(m["id"]), "stopped", "No step could be placed on the board.")
+    else:
+        _ev(m["id"], "approved", "Approved. %d card%s placed on the board." % (placed, "" if placed == 1 else "s"))
+        store.audit("operator", "mission.approve", {"id": m["id"], "cards": placed})
+
+
+def _send_back(m, note, ApiError):
+    steps = _steps(m["id"])
+    last = steps[-1] if steps else None
+    agent = last["agent"] if last else next(a["code"] for a in _agents() if a["profile"] == "default")
+    idx = len(steps)
+    title = ("Revision: " + note.strip())[:200]
+    store.execute("INSERT INTO mission_steps(mission_id,idx,agent,title,needs) VALUES(?,?,?,?,?)",
+                  (m["id"], idx, agent, title, json.dumps([last["idx"]] if last else [])))
+    new = _steps(m["id"])[-1]
+    _set(m["id"], status="running", started_at=time.time(), completed_at=None, delivered_at=None)
+    try:
+        cid = _create_card(_mission(m["id"]), new, _steps(m["id"]), [last["card"]] if last and last["card"] else [], note)
+        store.execute("UPDATE mission_steps SET card=? WHERE id=?", (cid, new["id"]))
+        _ev(m["id"], "send_back", "Sent back for a revision: %s" % note.strip()[:200])
+    except hermesctl.CtlError as e:
+        store.execute("UPDATE mission_steps SET status='failed', error=? WHERE id=?", (str(e)[:400], new["id"]))
+        _ev(m["id"], "error", "The revision step could not be placed: %s" % e)
+
+
+def register(route, ApiError):
+    store.ensure(_SCHEMA, "missions")
+    # A plan interrupted by a restart has no thread any more.
+    for m in store.query("SELECT id FROM missions WHERE status='planning'"):
+        if not _steps(m["id"]):
+            _start_plan(m["id"])
+    threading.Thread(target=_loop, daemon=True, name="mission-watch").start()
+
+    def _int_in(v, allowed, default, name):
+        if v is None:
+            return default
+        if not isinstance(v, int) or isinstance(v, bool) or v not in allowed:
+            raise ApiError(400, "%s must be one of %s" % (name, allowed))
+        return v
+
+    @route("GET", "/api/missions")
+    def list_missions(req, query, body):
+        where = "" if query.get("all") == "1" else "WHERE cleared_at IS NULL"
+        rows = store.query("SELECT * FROM missions %s ORDER BY num DESC" % where)
+        return {"missions": [_public(m) for m in rows], "limits": LIMITS}
+
+    @route("POST", "/api/missions")
+    def launch(req, query, body):
+        obj = body.get("objective")
+        if not isinstance(obj, str) or not obj.strip():
+            raise ApiError(400, "objective is required")
+        if len(obj) > 4000:
+            raise ApiError(400, "objective is limited to 4000 characters")
+        name = (body.get("name") or "").strip()[:120] or obj.strip()[:60]
+        length = body.get("length") or "medium"
+        if length not in LENGTHS:
+            raise ApiError(400, "length must be short, medium or long")
+        agents = body.get("agents") or []
+        if not isinstance(agents, list) or not all(isinstance(a, str) for a in agents):
+            raise ApiError(400, "agents must be a list of agent codes")
+        real = {a["code"] for a in _agents()}
+        bad = [a for a in agents if a not in real]
+        if bad:
+            raise ApiError(400, "Not on the crew: " + ", ".join(bad))
+        auto = bool(body.get("auto_team", not agents))
+        limit = _int_in(body.get("time_limit_min"), LIMITS["time"], 60, "time_limit_min")
+        maxs = _int_in(body.get("max_steps"), LIMITS["steps"], 4, "max_steps")
+        with _mlock:
+            last = store.one("SELECT MAX(num) AS n FROM missions")
+            num = (last["n"] or 1000) + 1
+            mid = "NX-%d" % num
+            store.execute(
+                "INSERT INTO missions(id,num,name,objective,status,created_at,max_steps,time_limit_min,review,length,"
+                "priority,deadline,team,auto_team) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (mid, num, name, obj.strip(), "planning", time.time(), maxs, limit, 1 if body.get("review", True) else 0,
+                 length, str(body.get("priority") or "")[:20], str(body.get("deadline") or "")[:40],
+                 json.dumps(agents), 1 if auto else 0))
+            _ev(mid, "created", "Mission created. Planning has started.")
+            store.audit("operator", "mission.launch", {"id": mid})
+        _start_plan(mid)
+        return {"id": mid, "status": "planning"}
+
+    @route("POST", "/api/missions/action")
+    def action(req, query, body):
+        act, mid = body.get("action"), body.get("id")
+        # Validated before any subprocess can be started.
+        if act not in ACTIONS:
+            raise ApiError(400, "action must be one of: " + ", ".join(ACTIONS))
+        if not isinstance(mid, str) or not ID_RE.match(mid):
+            raise ApiError(400, "Invalid mission id")
+        note = body.get("note") if isinstance(body.get("note"), str) else ""
+        with _mlock:
+            m = _mission(mid)
+            if not m:
+                raise ApiError(404, "No such mission")
+            st = m["status"]
+
+            def need(*states):
+                if st not in states:
+                    raise ApiError(400, "Cannot %s a mission that is %s" % (act, st))
+            if act == "approve":
+                need("awaiting_approval")
+                _approve(m, ApiError)
+            elif act == "accept":
+                need("review")
+                _set(mid, status="delivered", delivered_at=time.time())
+                docs.file_mission(mid, "YOU", m["name"] or mid, m["result"] or "", "Delivered")
+                _ev(mid, "delivered", "Accepted and delivered.")
+                store.audit("operator", "mission.accept", {"id": mid})
+            elif act == "send_back":
+                need("review")
+                if not note.strip():
+                    raise ApiError(400, "A note is required to send a mission back")
+                _send_back(m, note, ApiError)
+                store.audit("operator", "mission.send_back", {"id": mid})
+            elif act == "replan":
+                need("awaiting_approval", "review", "stopped")
+                store.execute("DELETE FROM mission_steps WHERE mission_id=?", (mid,))
+                _set(mid, status="planning", planned_at=None, completed_at=None, error=None)
+                _ev(mid, "replan", "Replanning: the old steps were discarded.")
+                store.audit("operator", "mission.replan", {"id": mid})
+                _start_plan(mid)
+            elif act in ("stop", "cancel"):
+                need("planning", "awaiting_approval", "running", "review")
+                _stop(m, "stopped" if act == "stop" else "cancelled",
+                      "Stopped by the operator." if act == "stop" else "Cancelled by the operator.")
+            elif act == "clear":
+                need("delivered", "cancelled", "stopped")
+                _set(mid, cleared_at=time.time())
+                _ev(mid, "clear", "Cleared from the board. The report in Docs is untouched.")
+            return {"mission": _public(_mission(mid))}
+
+    @route("POST", "/api/missions/clear")
+    def clear_many(req, query, body):
+        ids = body.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) and ID_RE.match(i) for i in ids):
+            raise ApiError(400, "ids must be a list of mission ids")
+        n = 0
+        with _mlock:
+            for i in ids:
+                m = _mission(i)
+                if m and m["status"] in TERMINAL and not m["cleared_at"]:
+                    _set(i, cleared_at=time.time())
+                    _ev(i, "clear", "Cleared from the board. The report in Docs is untouched.")
+                    n += 1
+        return {"cleared": n}

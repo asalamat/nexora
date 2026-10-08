@@ -1,0 +1,244 @@
+"""Chat: one real hermes turn per message, remembered per agent."""
+import base64
+import json
+import mimetypes
+import os
+import re
+import secrets
+import subprocess
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+import roster
+import store
+
+SOURCE = "nexora"  # the literal tag history is filtered on; any other string returns nothing, silently
+MAX_TEXT = 6000
+TIMEOUT_S = 300
+FILE_DIR = store.DATA / "chat-files"
+MAX_FILE, MAX_TOTAL, MAX_FILES = 8 * 1024 * 1024, 16 * 1024 * 1024, 4
+IMAGE_EXT = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
+ID_RE = re.compile(r"^[0-9a-f]{32}$")
+CODE_RE = re.compile(r"^[A-Za-z0-9]{2,4}$")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat_turns(
+  id INTEGER PRIMARY KEY, agent TEXT NOT NULL, conv TEXT, source TEXT NOT NULL,
+  role TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', at REAL NOT NULL, ms INTEGER,
+  files TEXT, thinking INTEGER NOT NULL DEFAULT 0, channel TEXT);
+CREATE INDEX IF NOT EXISTS chat_turns_agent ON chat_turns(agent, source, id);
+CREATE TABLE IF NOT EXISTS chat_conv(agent TEXT PRIMARY KEY, gen INTEGER NOT NULL DEFAULT 0);
+"""
+
+_locks = {}
+_locks_guard = threading.Lock()
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]")
+# The CLI prints these to stdout AHEAD of the answer even with -Q, so without
+# stripping every reply would open with a warning the agent never said.
+_NOISE = re.compile(r"^\s*(session_id:|.*tirith|warning[: ]|\[warn|⚠|note: )", re.I)
+
+
+def _lock(profile):
+    with _locks_guard:
+        return _locks.setdefault(profile, threading.Lock())
+
+
+def hermes_bin():
+    # Never a bare "hermes": systemd does not put ~/.local/bin on PATH.
+    for d in ("/usr/local/bin", str(Path.home() / ".local" / "bin"), "/usr/bin"):
+        p = Path(d) / "hermes"
+        if p.exists() and os.access(p, os.X_OK):
+            return str(p)
+    return None
+
+
+def clean(out):
+    out = _ANSI.sub("", out).replace("\r", "")
+    lines = out.split("\n")
+    # Noise only ever sits above the answer; an answer that happens to
+    # contain the word "warning" later must survive.
+    i = 0
+    while i < len(lines) and (not lines[i].strip() or _NOISE.match(lines[i])):
+        i += 1
+    kept = [l for l in lines[i:] if not l.startswith("session_id:")]
+    return "\n".join(kept).strip()
+
+
+def conv_name(code, suffix=""):
+    row = store.one("SELECT gen FROM chat_conv WHERE agent=?", (code,))
+    gen = row["gen"] if row else 0
+    return "nexora-%s%s%s" % (code.lower(), suffix, "-%d" % gen if gen else "")
+
+
+def _cmd(profile, conv, image=None):
+    exe = hermes_bin()
+    if not exe:
+        raise RuntimeError("hermes was not found in /usr/local/bin, ~/.local/bin or /usr/bin")
+    cmd = [exe]
+    if profile != "default":
+        cmd += ["-p", profile]  # before the chat verb; the default profile takes no -p
+    # The text goes over stdin (--query-file -), not as -q: a message that starts
+    # with "-" is otherwise read by argparse as a flag, and argv shows up in ps.
+    cmd += ["chat", "--query-file", "-", "-Q", "--source", SOURCE, "-c", conv, "--create-if-missing"]
+    if image:
+        cmd += ["--image", image]
+    return cmd
+
+
+def run_turn(profile, conv, text, image=None):
+    """One turn is one hermes subprocess, run to completion. Returns (reply, ms).
+    One turn at a time per agent; different agents run in parallel."""
+    text = text[:MAX_TEXT]
+    cmd = _cmd(profile, conv, image)
+    with _lock(profile):
+        t0 = time.time()
+        try:
+            p = subprocess.run(cmd, input=text, capture_output=True, text=True,
+                               timeout=TIMEOUT_S, cwd=str(Path.home()))
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("The agent did not answer within %d seconds" % TIMEOUT_S)
+        ms = int((time.time() - t0) * 1000)
+    reply = clean(p.stdout)
+    # Success is judged by the reply, not the exit code: hermes exits 0 with no output.
+    if not reply:
+        tail = clean(p.stderr)[-300:]
+        raise RuntimeError("The agent returned no reply" + (": " + tail if tail else ""))
+    return reply, ms
+
+
+def ask(code, text, suffix="-mission"):
+    """Used by the planner and by hire probes: a conversation of their own, so
+    they never appear in the owner's chat history."""
+    ag = roster.by_code(code)
+    if not ag:
+        raise RuntimeError("No such agent: %s" % code)
+    store.ensure(_SCHEMA, "chat")
+    return run_turn(ag["profile"], "nexora-%s%s" % (code.lower(), suffix), text)
+
+
+def _save_files(files, ApiError):
+    """Returns (kept, dropped, image_path). Limits are on DECODED size, applied
+    in order: file size, then count, then running total. Nothing is dropped silently."""
+    kept, dropped, total = [], [], 0
+    if not isinstance(files, list):
+        return kept, dropped, None
+    FILE_DIR.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        if not isinstance(f, dict):
+            continue
+        name = str(f.get("name") or "file")[:120]
+        data_url = f.get("data") or ""
+        try:
+            data = base64.b64decode(data_url.split(",", 1)[1] if "," in data_url else data_url)
+        except ValueError:
+            dropped.append({"name": name, "reason": "its data was not valid base64"})
+            continue
+        if len(data) > MAX_FILE:
+            dropped.append({"name": name, "reason": "over the 8 MB per file limit"})
+        elif len(kept) >= MAX_FILES:
+            dropped.append({"name": name, "reason": "over the 4 files per message limit"})
+        elif total + len(data) > MAX_TOTAL:
+            dropped.append({"name": name, "reason": "over the 16 MB per message limit"})
+        else:
+            # Keep the original extension: Hermes decides what an image is from
+            # the name, and an id with no .png comes back as "Not a supported image file".
+            ext = re.sub(r"[^A-Za-z0-9]", "", name.rsplit(".", 1)[1].lower())[:8] if "." in name else ""
+            fid = secrets.token_hex(16)
+            path = FILE_DIR / (fid + ("." + ext if ext else ""))
+            path.write_bytes(data)
+            total += len(data)
+            kept.append({"name": name, "type": f.get("type") or mimetypes.guess_type(name)[0] or "application/octet-stream",
+                         "size": len(data), "url": "/api/chat/file?id=" + fid, "_path": str(path), "_ext": ext})
+    image = next((k["_path"] for k in kept if k["_ext"] in IMAGE_EXT), None)
+    return kept, dropped, image
+
+
+def register(route, ApiError):
+    from server import Raw
+    store.ensure(_SCHEMA, "chat")
+
+    def agent_of(code):
+        if not isinstance(code, str) or not CODE_RE.match(code):
+            raise ApiError(400, "agent must be an agent code")
+        ag = roster.by_code(code)
+        if not ag:
+            raise ApiError(404, "No such agent: " + code)
+        return ag
+
+    @route("POST", "/api/chat")
+    def chat(req, query, body):
+        ag = agent_of(body.get("agent"))
+        text = body.get("text")
+        if not isinstance(text, str) or (not text.strip() and not body.get("files")):
+            raise ApiError(400, "text is required")
+        kept, dropped, image = _save_files(body.get("files"), ApiError)
+        prompt = text[:MAX_TEXT]
+        extra = [k for k in kept if k["_path"] != image]
+        if extra:
+            prompt += "\n\nAttached files (open them with your file tools):\n" + "\n".join(
+                "- %s (%s) at %s" % (k["name"], k["type"], k["_path"]) for k in extra)
+        public = [{k: v for k, v in x.items() if not k.startswith("_")} for x in kept]
+        conv = conv_name(ag["code"])
+        now = time.time()
+        store.execute("INSERT INTO chat_turns(agent,conv,source,role,text,at,files,channel) VALUES(?,?,?,?,?,?,?,?)",
+                      (ag["code"], conv, SOURCE, "you", text, now, json.dumps(public), body.get("channel")))
+        tid, _ = store.execute("INSERT INTO chat_turns(agent,conv,source,role,text,at,thinking) VALUES(?,?,?,?,?,?,1)",
+                               (ag["code"], conv, SOURCE, "agent", "", now))
+        try:
+            reply, ms = run_turn(ag["profile"], conv, prompt, image)
+        except RuntimeError as e:
+            store.execute("DELETE FROM chat_turns WHERE id=?", (tid,))
+            raise ApiError(502, str(e))
+        store.execute("UPDATE chat_turns SET text=?, ms=?, thinking=0, at=? WHERE id=?",
+                      (reply, ms, time.time(), tid))
+        out = {"reply": reply, "agent": ag["code"], "ms": ms}
+        if dropped:
+            out["left_behind"] = dropped
+        return out
+
+    @route("GET", "/api/chat/history")
+    def history(req, query, body):
+        ag = agent_of(query.get("agent"))
+        try:
+            limit = max(1, min(500, int(query.get("limit", 80))))
+        except ValueError:
+            raise ApiError(400, "limit must be a number")
+        conv = conv_name(ag["code"])
+        first = "nexora-%s" % ag["code"].lower()
+        # Untagged turns count as the first conversation.
+        rows = store.query(
+            "SELECT * FROM chat_turns WHERE agent=? AND source=? AND (conv=? OR (conv IS NULL AND ?=?)) "
+            "ORDER BY id DESC LIMIT ?", (ag["code"], SOURCE, conv, conv, first, limit))
+        rows.reverse()  # most recent N, handed back oldest first
+        return {"messages": [{"role": r["role"], "text": r["text"], "at": r["at"], "ms": r["ms"],
+                              "files": json.loads(r["files"] or "[]"), "thinking": bool(r["thinking"])}
+                             for r in rows]}
+
+    @route("POST", "/api/chat/forget")
+    def forget(req, query, body):
+        ag = agent_of(body.get("agent"))
+        # A new session name; nothing under ~/.hermes is deleted.
+        store.execute("INSERT INTO chat_conv(agent,gen) VALUES(?,1) ON CONFLICT(agent) DO UPDATE SET gen=gen+1",
+                      (ag["code"],))
+        store.audit("operator", "chat.forget", {"agent": ag["code"]})
+        return {"agent": ag["code"], "conversation": conv_name(ag["code"])}
+
+    @route("GET", "/api/chat/file")
+    def chat_file(req, query, body):
+        fid = query.get("id", "")
+        if not ID_RE.match(fid):
+            raise ApiError(400, "Invalid file id")
+        base = FILE_DIR.resolve()
+        for p in base.glob(fid + "*"):
+            p = p.resolve()
+            if base in p.parents and p.is_file():
+                ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+                headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "max-age=86400"}
+                if not (ctype.startswith("image/") or ctype == "application/pdf"):
+                    # Never let an uploaded .html render as a page on our origin.
+                    headers["Content-Disposition"] = 'attachment; filename="%s"' % quote(p.name)
+                    ctype = "application/octet-stream"
+                return Raw(p.read_bytes(), ctype, headers)
+        raise ApiError(404, "Not found")

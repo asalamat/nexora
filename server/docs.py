@@ -1,0 +1,204 @@
+"""The library: markdown documents with a small front matter block."""
+import re
+import shutil
+import time
+from datetime import datetime
+from pathlib import Path
+
+import store
+
+DOCS = store.DATA / "docs"
+DELETED = store.DATA / "docs-deleted"
+STATUSES = ("Saved", "From chat", "In review", "Delivered")
+HEAD = 1400
+CODE_RE = re.compile(r"^[A-Za-z0-9]{2,4}$")
+FM_KEYS = ("title", "agent", "mission", "status", "created", "updated")
+
+
+def _now_iso():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _epoch(s):
+    try:
+        return datetime.fromisoformat(s).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def parse(text):
+    """Lenient: a file somebody edited by hand is still a document."""
+    fm, body = {}, text
+    if text.startswith("---"):
+        lines = text.split("\n")
+        for i in range(1, min(len(lines), 40)):
+            if lines[i].strip() == "---":
+                for ln in lines[1:i]:
+                    m = re.match(r"^\s*([A-Za-z_]+)\s*:\s*(.*?)\s*$", ln)
+                    if m:
+                        fm[m.group(1).lower()] = m.group(2).strip("\"'")
+                body = "\n".join(lines[i + 1:])
+                break
+    return fm, body
+
+
+def _render(fm, body):
+    head = "\n".join("%s: %s" % (k, str(fm.get(k, "")).replace("\n", " ")) for k in FM_KEYS if fm.get(k) not in (None, ""))
+    return "---\n%s\n---\n\n%s\n" % (head, body.strip("\n"))
+
+
+def _slug(title):
+    s = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:50]
+    return s or "untitled"
+
+
+def _resolve(doc_id, ApiError):
+    """The id is the path relative to the docs folder; it must stay inside it."""
+    if not isinstance(doc_id, str) or ".." in doc_id or not doc_id.endswith(".md"):
+        raise ApiError(400, "Invalid document id")
+    base = DOCS.resolve()
+    p = (base / doc_id).resolve()
+    if base not in p.parents:
+        raise ApiError(400, "Invalid document id")
+    if not p.is_file():
+        raise ApiError(404, "Document not found")
+    return p
+
+
+def _entry(p, full=False):
+    base = DOCS.resolve()
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        head = f.read(HEAD)
+        size = p.stat().st_size
+        rest = f.read() if size > HEAD else ""
+    fm, body = parse(head + rest if full else head)
+    words_text = body if (full or not rest) else parse(head + rest)[1]
+    st = p.stat()
+    # The excerpt is built from the head only; the rest is read purely to count
+    # words, because estimating from byte size was out by a factor of two.
+    exc = re.sub(r"\s+", " ", re.sub(r"[#*_`>]+", "", body)).strip()[:240]
+    e = {"id": str(p.resolve().relative_to(base)), "title": fm.get("title") or p.stem,
+         "agent": fm.get("agent") or p.parent.name, "mission": fm.get("mission") or None,
+         "status": fm.get("status") or "Saved",
+         "created": _epoch(fm.get("created")) or st.st_ctime, "updated": _epoch(fm.get("updated")) or st.st_mtime,
+         "excerpt": exc, "words": len(words_text.split()), "size": size}
+    if full:
+        e["text"] = body.lstrip("\n")
+        e["front"] = fm
+    return e
+
+
+def _write_new(agent, title, text, status, mission=None):
+    d = DOCS / agent
+    d.mkdir(parents=True, exist_ok=True)
+    stem = "%s_%s" % (datetime.now().strftime("%Y-%m-%d"), _slug(title))
+    p, n = d / (stem + ".md"), 2
+    while p.exists():
+        p = d / ("%s-%d.md" % (stem, n))
+        n += 1
+    now = _now_iso()
+    p.write_text(_render({"title": title, "agent": agent, "mission": mission, "status": status,
+                          "created": now, "updated": now}, text), encoding="utf-8")
+    return p
+
+
+def file_mission(mission_id, agent, title, text, status):
+    """One document per mission, rewritten on a revision, never duplicated.
+    Used by missions.py; not a route."""
+    existing = None
+    if DOCS.exists():
+        for p in DOCS.glob("*/*.md"):
+            try:
+                if parse(p.read_text(encoding="utf-8", errors="replace")[:600])[0].get("mission") == mission_id:
+                    existing = p
+                    break
+            except OSError:
+                pass
+    if existing is None:
+        return _write_new(agent, title, text, status, mission_id)
+    fm, _ = parse(existing.read_text(encoding="utf-8", errors="replace"))
+    fm.update({"title": title, "status": status, "updated": _now_iso()})
+    existing.write_text(_render(fm, text), encoding="utf-8")
+    return existing
+
+
+def register(route, ApiError):
+    from server import Raw
+
+    @route("GET", "/api/docs")
+    def list_docs(req, query, body):
+        out = []
+        if DOCS.exists():
+            for p in DOCS.glob("*/*.md"):
+                try:
+                    out.append(_entry(p))
+                except OSError:
+                    continue
+        out.sort(key=lambda d: d["updated"], reverse=True)
+        return {"docs": out}
+
+    @route("GET", "/api/docs/read")
+    def read_doc(req, query, body):
+        return {"doc": _entry(_resolve(query.get("id"), ApiError), full=True)}
+
+    @route("GET", "/api/docs/download")
+    def download(req, query, body):
+        p = _resolve(query.get("id"), ApiError)
+        return Raw(p.read_bytes(), "text/markdown; charset=utf-8",
+                   {"Content-Disposition": 'attachment; filename="%s"' % re.sub(r'[^A-Za-z0-9._-]', "_", p.name)})
+
+    def save_new_or_update(doc_id, agent, title, text, status):
+        if status is not None and status not in STATUSES:
+            raise ApiError(400, "status must be one of: " + ", ".join(STATUSES))
+        if doc_id:
+            p = _resolve(doc_id, ApiError)
+            fm, _ = parse(p.read_text(encoding="utf-8", errors="replace"))
+            fm["title"] = title or fm.get("title") or p.stem
+            if status:
+                fm["status"] = status  # no status keeps the one it had
+            fm["updated"] = _now_iso()  # created is never touched
+            p.write_text(_render(fm, text), encoding="utf-8")
+        else:
+            if not title:
+                raise ApiError(400, "title is required")
+            p = _write_new(agent, title, text, status or "Saved")
+        return p
+
+    @route("POST", "/api/docs/save")
+    def save(req, query, body):
+        text = body.get("text")
+        if not isinstance(text, str):
+            raise ApiError(400, "text is required")
+        title = (body.get("title") or "").strip()[:200]
+        agent = body.get("agent") or "YOU"  # no agent means the owner wrote it
+        if not isinstance(agent, str) or not CODE_RE.match(agent):
+            raise ApiError(400, "agent must be an agent code")
+        p = save_new_or_update(body.get("id"), agent, title, text, body.get("status"))
+        store.audit("operator", "docs.save", {"id": str(p.relative_to(DOCS))})
+        return {"doc": _entry(p, full=True)}
+
+    @route("POST", "/api/docs/delete")
+    def delete(req, query, body):
+        p = _resolve(body.get("id"), ApiError)
+        DELETED.mkdir(parents=True, exist_ok=True)
+        copy = DELETED / ("%s_%s_%s" % (time.strftime("%Y%m%d-%H%M%S"), p.parent.name, p.name))
+        shutil.copy2(p, copy)  # a copy first, so a delete is never the end of a document
+        p.unlink()
+        store.audit("operator", "docs.delete", {"id": body["id"], "copy": str(copy)})
+        return {"copy": str(copy)}
+
+    @route("POST", "/api/docs/from-chat")
+    def from_chat(req, query, body):
+        agent, text = body.get("agent"), body.get("text")
+        if body.get("turn_id") and not text:
+            row = store.one("SELECT text, agent FROM chat_turns WHERE id=?", (body["turn_id"],))
+            if row:
+                text, agent = row["text"], agent or row["agent"]
+        if not isinstance(agent, str) or not CODE_RE.match(agent):
+            raise ApiError(400, "agent must be an agent code")
+        if not isinstance(text, str) or not text.strip():
+            raise ApiError(400, "text is required")
+        title = (body.get("title") or "").strip() or re.sub(r"[#*_`>]+", "", text.strip().splitlines()[0])[:60] or "Chat reply"
+        p = _write_new(agent, title, text, "From chat")
+        store.audit(agent, "docs.from_chat", {"id": str(p.relative_to(DOCS))})
+        return {"doc": _entry(p, full=True)}
