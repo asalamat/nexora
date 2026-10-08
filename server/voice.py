@@ -117,7 +117,7 @@ def speak(text, code):
 
 
 _VERBS = ("routes", "checks", "brings", "writes", "builds", "finds", "says", "takes", "keeps", "maintains", "drafts",
-          "reviews", "tracks", "plans", "runs", "sends", "handles", "delivers", "turns", "makes")
+          "reviews", "tracks", "plans", "sends", "handles", "delivers", "turns", "makes")
 
 
 def _verb(w):
