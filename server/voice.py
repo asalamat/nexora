@@ -116,6 +116,10 @@ def speak(text, code):
     return _local_say(text, voice, c["speed"]), "audio/wav", "local"
 
 
+_VERBS = ("routes", "checks", "brings", "writes", "builds", "finds", "says", "takes", "keeps", "maintains", "drafts",
+          "reviews", "tracks", "plans", "runs", "sends", "handles", "delivers", "turns", "makes")
+
+
 def _verb(w):
     lw = w.lower()
     if lw.endswith("ies") and len(lw) > 4:
@@ -141,7 +145,9 @@ def greeting_text(code):
             sentence = " I am %s." % (role[0].lower() + role[1:])  # a noun phrase, not a verb phrase
         else:
             # A role line is third person ("Finds things out"); the agent says it as "I find things out".
-            rest = re.sub(r"\b(and|or) (\w+s)\b", lambda m: "%s %s" % (m.group(1), _verb(m.group(2))), rest)  # "and says" -> "and say"
+            # Compound roles ("routes ..., checks it, and brings ...") need every verb converted, but only
+            # known verbs: a plural noun after "and" ("tools and skills") must stay as it is.
+            rest = re.sub(r"\b(%s)\b" % "|".join(_VERBS), lambda m: _verb(m.group(1)), rest)
             sentence = " I %s%s." % (_verb(first[0].lower() + first[1:]), (" " + rest) if rest else "")
     return "Hello %s. %s here.%s" % (owner, a["short"], sentence)
 
