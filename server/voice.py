@@ -141,6 +141,7 @@ def greeting_text(code):
             sentence = " I am %s." % (role[0].lower() + role[1:])  # a noun phrase, not a verb phrase
         else:
             # A role line is third person ("Finds things out"); the agent says it as "I find things out".
+            rest = re.sub(r"\b(and|or) (\w+s)\b", lambda m: "%s %s" % (m.group(1), _verb(m.group(2))), rest)  # "and says" -> "and say"
             sentence = " I %s%s." % (_verb(first[0].lower() + first[1:]), (" " + rest) if rest else "")
     return "Hello %s. %s here.%s" % (owner, a["short"], sentence)
 
