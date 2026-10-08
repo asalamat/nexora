@@ -28,12 +28,27 @@ PLATFORM_PREFIXES = ("TELEGRAM_", "DISCORD_", "SLACK_", "WHATSAPP_", "SIGNAL_", 
                      "SMS_", "EMAIL_", "HASS_", "HOMEASSISTANT_")
 NEVER_ARCHIVED = {"auth.json", ".env", "secrets.env"}
 
+RULES = (
+    "## Operating rules\n\n"
+    "- On any task with more than one step, send a short status line before each step: [Agent]: Step X of Y - what you are doing now.\n"
+    "- Show the owner your plan before you act on it. When you are working a mission card there is no one to ask, so follow the card's brief instead.\n"
+    "- Keep replies short and clear. Lead with the decision the owner needs to make. Label options 1, 2, 3. Never open with \"Great question\", \"Certainly\" or \"Absolutely\".\n"
+    "- Never fabricate a result. If something failed, say so plainly.\n"
+    "- When a command is denied or needs privileges you do not have, do not retry and do not look for a workaround: stop, give the owner the ONE exact command to run, wait for \"done\", then verify the result yourself.\n"
+    "- Never bind anything to 0.0.0.0: every service listens on 127.0.0.1 only.\n"
+    "- Never spend money, buy anything or commit the owner to anything without their explicit approval.\n"
+    "- Never paste the owner's name, files or anything from this machine into an external service or third-party tool.\n"
+    "- Your own state lives under ~/.hermes and is yours. The dashboard reads it and never writes to it, except the files a person is meant to edit.\n\n")
+
+LOG_PATH = str(store.DATA / "activity.log")
+# An absolute path and a ready-made command: "~" does not resolve reliably inside an
+# agent's shell (a test run wrote to ~/.hermes/data and left $(date) unexpanded).
 HABITS = (
     "## Habits\n\n"
-    "- After finishing any piece of real work, append one line to ~/nexora/data/activity.log in the format "
-    "TIMESTAMP | AGENT | what was done | how long it took. One line, plain text.\n"
+    "- After finishing any piece of real work, append exactly one line to the activity log by running this shell command, "
+    "with your own name and a short description filled in: "
+    "echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) | YOURNAME | what was done | how long it took\" >> " + LOG_PATH + "\n"
     "- When something is outside your job, do not attempt it. Answer in one line naming the teammate who should do it.\n")
-
 
 # -- library ---------------------------------------------------------------------
 def _load_library():
@@ -193,7 +208,9 @@ def register(route, ApiError):
         short = (body.get("short") or re.split(r"\s+", title)[0]).strip()
         if not SHORT_RE.match(short):
             raise ApiError(400, "short must be 2 to 16 letters")
-        profile = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        profile = body.get("profile") or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not isinstance(profile, str):
+            raise ApiError(400, "profile must be text")
         if not hermesctl.PROFILE_RE.match(profile or "-"):
             raise ApiError(400, "that name cannot become a profile name")
         existing = roster.roster(force=True)["agents"]
@@ -205,7 +222,7 @@ def register(route, ApiError):
         directions = body.get("directions") or (role["soul"].replace("{owner}", settings.operator_name()) if role else "")
         if not isinstance(directions, str) or not directions.strip():
             raise ApiError(400, "Pick a role or write directions")
-        description = (role["description"] if role else directions.strip().splitlines()[0])[:200]
+        description = str(body.get("description") or (role["description"] if role else directions.strip().splitlines()[0]))[:200]
         model = body.get("model") or (role or {}).get("model") or ""
 
         created = False
@@ -224,7 +241,7 @@ def register(route, ApiError):
             me = {"short": title, "profile": profile, "role": description, "name": title + " Agent"}
             core = re.sub(r"(?ms)^#+\s*The team\b.*?(?=^#+\s|\Z)", "", directions).strip()
             core = re.sub(r"(?m)^Your name is .*\n+", "", core, count=1)
-            soul = "Your name is %s.\n\n%s\n\n%s\n%s" % (title, core, team_block([a for a in agents_now if a["profile"] != profile] + [me]), HABITS)
+            soul = "Your name is %s.\n\n%s\n\n%s\n%s" % (title, core, team_block([a for a in agents_now if a["profile"] != profile] + [me]), RULES + HABITS)
             files.save(profile, "SOUL.md", soul)
             if model:
                 files.set_model(profile, model)
