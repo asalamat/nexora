@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="en" data-theme="ember">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXORA · Mission control</title>
+<script>
+// Applied before first paint so a saved palette never flashes the default one.
+try { document.documentElement.dataset.theme = localStorage.getItem('nx.theme') || 'ember'; } catch (e) {}
+</script>
+<style>
+:root{--bg:#0f1114;--panel:#171a1f;--panel2:#1e2229;--line:#2a2f38;--text:#e8eaed;--mute:#9aa3b0;--accent:#ff7a3d;--accent2:#ffb27a;--ok:#4cc38a;--warn:#e8b23a;--bad:#ef5b5b;--r:10px;--font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace}
+[data-theme=ocean]{--accent:#3aa0ff;--accent2:#8cc8ff}
+[data-theme=forest]{--accent:#4cc38a;--accent2:#9be3bf}
+[data-theme=violet]{--accent:#a97bff;--accent2:#cdb4ff}
+[data-theme=paper]{--bg:#f4f1ea;--panel:#fffdf8;--panel2:#f0ece2;--line:#d9d3c4;--text:#22201b;--mute:#6b665a;--accent:#b4531f;--accent2:#d9894f}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:15px/1.5 var(--font);display:flex;min-height:100vh}
+a{color:var(--accent2)}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+nav{width:200px;flex:none;background:var(--panel);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:2px;position:sticky;top:0;height:100vh;overflow:auto}
+nav .brand{font-weight:700;letter-spacing:.14em;padding:6px 10px 14px;color:var(--accent)}
+nav a{display:block;padding:8px 10px;border-radius:8px;color:var(--mute);text-decoration:none}
+nav a:hover{background:var(--panel2);color:var(--text)}
+nav a[aria-current=page]{background:var(--panel2);color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
+.shell{flex:1;min-width:0;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:14px;padding:10px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+header .sp{flex:1}
+header .clock{text-align:right;font-variant-numeric:tabular-nums;line-height:1.2}
+header .clock small{display:block;color:var(--mute);font-size:11px}
+main{padding:22px;flex:1;min-width:0}
+h1{font-size:24px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}h3{font-size:15px;margin:0 0 6px}
+.sub{color:var(--mute);margin:0 0 18px}
+.banner{background:var(--bad);color:#fff;padding:8px 22px;display:none}
+.banner.on{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.tile .v{font-size:26px;font-weight:650;font-variant-numeric:tabular-nums}.tile .l{color:var(--mute);font-size:12px;text-transform:uppercase;letter-spacing:.06em}.tile .s{color:var(--mute);font-size:12px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.sp{flex:1}
+.col{display:flex;flex-direction:column;gap:10px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:900px){nav{position:fixed;bottom:0;left:0;right:0;top:auto;width:auto;height:auto;flex-direction:row;overflow-x:auto;z-index:5;border-top:1px solid var(--line);border-right:0}nav .brand{display:none}nav a{white-space:nowrap}body{padding-bottom:52px}.two{grid-template-columns:1fr}}
+.btn{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+.btn:hover{border-color:var(--accent)}.btn.pri{background:var(--accent);border-color:var(--accent);color:#17120e;font-weight:600}.btn.bad{border-color:var(--bad);color:var(--bad)}.btn:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 10px;max-width:100%}
+textarea{width:100%;resize:vertical}
+label{display:block;color:var(--mute);font-size:12px;margin:8px 0 3px}
+.pill{display:inline-block;padding:1px 9px;border-radius:99px;font-size:12px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.pill.working,.pill.running,.pill.done,.pill.delivered,.pill.ok{color:var(--ok);border-color:var(--ok)}
+.pill.active,.pill.review,.pill.awaiting_approval,.pill.planning,.pill.strain,.pill.pending{color:var(--warn);border-color:var(--warn)}
+.pill.unreachable,.pill.failed,.pill.stopped,.pill.cancelled,.pill.needs{color:var(--bad);border-color:var(--bad)}
+.av{width:36px;height:36px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);display:grid;place-items:center;font-size:12px;font-weight:700;color:var(--accent);flex:none;object-fit:cover;overflow:hidden}
+.bar{height:8px;background:var(--panel2);border-radius:99px;overflow:hidden}.bar i{display:block;height:100%;background:var(--accent)}
+.bar.hot i{background:var(--bad)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mute);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+.mute{color:var(--mute)}.mono{font-family:var(--mono);font-size:13px}
+.md p{margin:.4em 0}.md pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto}.md code{font-family:var(--mono);font-size:.92em}.md h2,.md h3,.md h4{margin:.9em 0 .3em}
+.chat{display:grid;grid-template-columns:200px 1fr;gap:14px;height:calc(100vh - 150px);min-height:420px}
+@media(max-width:900px){.chat{grid-template-columns:1fr;height:auto}}
+.msgs{flex:1;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:4px}
+.msg{max-width:78%;padding:9px 13px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);white-space:pre-wrap}
+.msg.you{align-self:flex-end;background:var(--accent);color:#17120e;border-color:var(--accent)}
+.msg.agent{align-self:flex-start;white-space:normal}.msg small{display:block;color:var(--mute);margin-top:4px;font-size:11px}.msg.you small{color:#4a3320}
+.dots::after{content:"…";animation:b 1s infinite}@keyframes b{50%{opacity:.2}}
+.list button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:7px;cursor:pointer}
+.list button:hover,.list button[aria-pressed=true]{background:var(--panel2);border-color:var(--line)}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:var(--r);padding:18px;width:min(640px,94vw)}
+dialog::backdrop{background:#0008}
+.toasts{position:fixed;right:16px;top:70px;display:flex;flex-direction:column;gap:8px;z-index:20}
+.toast{background:var(--panel2);border:1px solid var(--line);border-left:4px solid var(--ok);padding:9px 14px;border-radius:8px;max-width:360px}
+.toast.err{border-left-color:var(--bad)}
+.steps{margin:8px 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.steps li{display:flex;gap:8px;align-items:center}
+.term{height:calc(100vh - 230px);min-height:300px;background:#000;border-radius:8px;padding:6px}
+svg.spark{display:block;width:100%;height:46px}
+.empty{color:var(--mute);padding:30px;text-align:center;border:1px dashed var(--line);border-radius:var(--r)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chip{background:var(--panel2);border:1px solid var(--line);border-radius:99px;padding:2px 10px;font-size:12px}
+details summary{cursor:pointer;color:var(--mute)}
+.modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.mode[aria-pressed=true]{border-color:var(--accent)}
+.mode{text-align:left;cursor:pointer;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px}
+</style>
+</head>
+<body>
+<nav id="nav" aria-label="Pages"></nav>
+<div class="shell">
+  <div id="banner" class="banner" role="alert">NEXORA is out of reach: the agents route is not answering.</div>
+  <header>
+    <div id="hello"></div><div class="sp"></div>
+    <div id="gw" class="pill">gateway</div>
+    <div class="clock"><span id="time"></span><small id="tz"></small></div>
+    <div id="opav" class="av" title="You"></div>
+  </header>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+'use strict';
+/* ---------- tiny DOM helpers: everything is built with textContent, never innerHTML ---------- */
+const $ = (s, e = document) => e.querySelector(s);
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'selected') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat(3)) { if (c == null || c === false) continue; e.append(c.nodeType ? c : document.createTextNode(String(c))); }
+  return e;
+}
+const NS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs, ...kids) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  kids.forEach(k => e.append(k)); return e;
+}
+function inline(text) {
+  const f = document.createDocumentFragment(), re = /(\*\*[^*]+\*\*|`[^`]+`)/g; let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) f.append(text.slice(last, m.index));
+    f.append(m[0][0] === '*' ? h('strong', {}, m[0].slice(2, -2)) : h('code', {}, m[0].slice(1, -1)));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) f.append(text.slice(last)); return f;
+}
+function md(text) {   // a small safe markdown subset: headings, lists, fences, bold, code
+  const root = h('div', { class: 'md' }), lines = String(text || '').split('\n'); let i = 0, para = [], list = null;
+  const flush = () => { if (para.length) { root.append(h('p', {}, inline(para.join(' ')))); para = []; } list = null; };
+  while (i < lines.length) {
+    const l = lines[i]; let m;
+    if (/^```/.test(l)) { flush(); const code = []; i++; while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]); root.append(h('pre', {}, h('code', {}, code.join('\n')))); i++; continue; }
+    if ((m = l.match(/^(#{1,4})\s+(.*)$/))) { flush(); root.append(h('h' + Math.min(m[1].length + 1, 5), {}, inline(m[2]))); }
+    else if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)$/))) {
+      const ord = /\d/.test(m[1]);
+      if (para.length) { root.append(h('p', {}, inline(para.join(' ')))); para = []; }
+      if (!list || list.tagName !== (ord ? 'OL' : 'UL')) { list = h(ord ? 'ol' : 'ul'); root.append(list); }
+      list.append(h('li', {}, inline(m[2])));
+    } else if (!l.trim()) flush(); else { list = null; para.push(l.trim()); }
+    i++;
+  }
+  flush(); return root;
+}
+
+/* ---------- formatting ---------- */
+const nf = new Intl.NumberFormat();
+const fmtN = n => n == null ? '–' : nf.format(Math.round(n));
+const fmtDur = s => s == null ? '–' : s < 90 ? Math.round(s) + 's' : s < 5400 ? Math.round(s / 60) + 'm' : (s / 3600).toFixed(1) + 'h';
+const ago = t => t ? fmtDur(Date.now() / 1000 - t) + ' ago' : 'never';
+const tzOf = () => (S.settings && S.settings.timezone) || 'UTC';
+const fmtT = t => t ? new Date(t * 1000).toLocaleString([], { timeZone: tzOf(), dateStyle: 'medium', timeStyle: 'short' }) : '–';
+
+/* ---------- state, api, toasts ---------- */
+const S = { agents: [], fleet: {}, settings: {}, op: null, fails: 0 };
+async function api(path, body) {
+  const r = await fetch('/api' + path, body !== undefined ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  let d; try { d = await r.json(); } catch (e) { throw new Error('Unexpected reply (HTTP ' + r.status + ')'); }
+  if (!d.ok) throw new Error(d.error || 'HTTP ' + r.status);
+  return d;
+}
+function toast(msg, err) {
+  const t = h('div', { class: 'toast' + (err ? ' err' : '') }, msg); $('#toasts').append(t); setTimeout(() => t.remove(), err ? 7000 : 3500);
+}
+const fail = e => toast(e.message || String(e), true);
+async function act(btn, fn, ok) {   // run an async action with a disabled button and a toast
+  btn && (btn.disabled = true);
+  try { const r = await fn(); if (ok) toast(ok); return r; } catch (e) { fail(e); } finally { btn && (btn.disabled = false); }
+}
+const agentBy = c => S.agents.find(a => a.code === c);
+async function loadAgents() {
+  const d = await api('/agents'); S.agents = d.agents; S.fleet = d.fleet; return d;
+}
+function avatar(a, size) {
+  const st = size ? 'width:' + size + 'px;height:' + size + 'px' : '';
+  if (a && a.avatar && a.avatar.url) return h('img', { class: 'av', src: a.avatar.url, alt: '', style: st });
+  return h('div', { class: 'av', style: st, 'aria-hidden': 'true' }, a ? a.code : '?');
+}
+function pill(status, label) { return h('span', { class: 'pill ' + status }, label || status.replace(/_/g, ' ')); }
+function spark(vals, w = 120, hgt = 46) {
+  const max = Math.max(1, ...vals.map(v => v || 0)), step = w / Math.max(1, vals.length - 1);
+  const pts = vals.map((v, i) => (i * step).toFixed(1) + ',' + (hgt - 3 - ((v || 0) / max) * (hgt - 6)).toFixed(1)).join(' ');
+  return sv('svg', { class: 'spark', viewBox: '0 0 ' + w + ' ' + hgt, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'trend' },
+    sv('polyline', { points: pts, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
+}
+const bar = (pct, hot) => h('div', { class: 'bar' + (pct > (hot || 90) ? ' hot' : ''), role: 'progressbar', 'aria-valuenow': Math.round(pct || 0) }, h('i', { style: 'width:' + Math.min(100, pct || 0) + '%' }));
+const tile = (l, v, s) => h('div', { class: 'card tile' }, h('div', { class: 'l' }, l), h('div', { class: 'v' }, v), s ? h('div', { class: 's' }, s) : null);
+const empty = t => h('div', { class: 'empty' }, t);
+
+/* ---------- lifecycle: pages register timers here and they are cleared on navigation ---------- */
+let cleanups = [];
+function poll(fn, ms) {
+  let busy = false;
+  const run = async () => { if (busy) return; busy = true; try { await fn(); } catch (e) { /* the pulse banner reports outages */ } busy = false; };
+  run(); const id = setInterval(run, ms); cleanups.push(() => clearInterval(id)); return run;
+}
+
+/* ---------- pages ---------- */
+const PAGES = [];
+const page = (id, label, fn) => PAGES.push({ id, label, fn });
+
+page('cockpit', 'Cockpit', root => {
+  const hello = h('h1'), tiles = h('div', { class: 'tiles' }), meters = h('div', { class: 'card col' }), cards = h('div', { class: 'grid' }), ticker = h('div', { class: 'card' });
+  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), tiles, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
+  poll(async () => {
+    await loadAgents(); const f = S.fleet, g = f.gateway || {};
+    const hr = new Date().toLocaleString([], { timeZone: tzOf(), hour: 'numeric', hour12: false }) * 1;
+    hello.textContent = (hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + (displayName() ? ', ' + displayName() : '');
+    tiles.replaceChildren(
+      tile('Working now', f.working_now, f.seats + ' agents'), tile('Active today', f.active_today),
+      tile('Avg response', fmtDur(f.avg_response_s)), tile('Turns 24h', fmtN((f.turns_24h || {}).total)),
+      tile('Messages 7d', fmtN(f.messages_7d)), tile('Tokens this month', fmtN(f.tokens_month), fmtN(f.hours_month) + ' h of sessions'),
+      tile('Missions', fmtN(f.missions_total)), tile('Gateway', g.running ? 'Up' : 'Down', Object.entries(g.platforms || {}).map(([k, v]) => k + ': ' + v).join(', ')));
+    cards.replaceChildren(...S.agents.map(a => h('div', { class: 'card col' },
+      h('div', { class: 'row' }, avatar(a), h('div', {}, h('strong', {}, a.name), h('div', { class: 'mute' }, a.model || '–')), h('div', { class: 'sp' }), pill(a.status, a.status_label)),
+      h('div', { class: 'mute' }, a.role || ''), spark(a.stats.hourly_24h.agent),
+      h('div', { class: 'mute' }, 'Last active ' + ago(a.last_active) + ' · ' + fmtN(a.stats.sessions_total) + ' sessions'))));
+    ticker.replaceChildren(...[h('h3', {}, 'Recent sessions'), ...(f.recent || []).slice(0, 8).map(r => h('div', { class: 'row' }, h('span', { class: 'chip' }, r.code), h('span', {}, r.source || 'cli'), h('span', { class: 'mute sp' }, r.messages + ' messages'), h('span', { class: 'mute' }, ago(r.started_at)))),
+      !(f.recent || []).length ? h('div', { class: 'mute' }, 'Nothing yet.') : null,
+      h('h3', { style: 'margin-top:12px' }, 'Hand-offs'), ...(f.handoffs_recent || []).slice(0, 5).map(x => h('div', {}, h('span', { class: 'chip' }, x.from), ' → ', h('span', { class: 'chip' }, x.to), ' ', h('span', { class: 'mute' }, x.title))),
+      !(f.handoffs_recent || []).length ? h('div', { class: 'mute' }, 'No hand-offs yet.') : null].filter(Boolean));
+  }, 5000);
+  poll(async () => {
+    const d = await api('/health'), dg = d.diagnostics;
+    meters.replaceChildren(h('div', { class: 'row' }, h('h3', {}, 'This machine'), h('div', { class: 'sp' }), pill(dg.status === 'needs a look' ? 'needs' : dg.status, dg.status), h('span', { class: 'mute' }, dg.passed + '/' + dg.checks + ' checks')),
+      meterRow('CPU', d.cpu.pct), meterRow('Memory', d.memory.pct, d.memory.used_gb + ' / ' + d.memory.total_gb + ' GB'), meterRow('Disk', d.disk.pct, d.disk.free_gb + ' GB free'),
+      ...dg.warnings.map(w => h('div', { class: 'mute' }, '⚠ ' + w)));
+  }, 4000);
+});
+const meterRow = (l, pct, note) => h('div', {}, h('div', { class: 'row' }, h('span', {}, l), h('span', { class: 'sp' }), h('span', { class: 'mute' }, (note ? note + ' · ' : '') + (pct == null ? '–' : pct.toFixed(0) + '%'))), bar(pct));
+const displayName = () => (S.settings.display_name || S.settings.operator_name || '').split(' ')[0];
+
+/* ---- chat ---- */
+page('chat', 'Chat', root => {
+  let cur = localStorage.getItem('nx.chat.agent'), sending = false, files = [], lastKey = '';
+  const list = h('div', { class: 'list col card' }), msgs = h('div', { class: 'msgs', 'aria-live': 'polite' }), box = h('textarea', { rows: 3, placeholder: 'Message… (Ctrl+Enter to send)', 'aria-label': 'Message' }),
+    chips = h('div', { class: 'chips' }), fileIn = h('input', { type: 'file', multiple: true, hidden: true }), title = h('h2');
+  const sendBtn = h('button', { class: 'btn pri', onclick: send }, 'Send');
+  root.append(h('div', { class: 'chat' }, list, h('div', { class: 'card col', style: 'min-height:0' },
+    h('div', { class: 'row' }, title, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/chat/forget', { agent: cur }); lastKey = ''; await history(); }, 'Started a new conversation') }, 'New conversation')),
+    msgs, chips, box, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Attach'), fileIn, h('div', { class: 'sp' }), sendBtn))));
+  box.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
+  fileIn.addEventListener('change', async () => {
+    for (const f of fileIn.files) files.push({ name: f.name, type: f.type, data: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); }) });
+    fileIn.value = ''; redrawChips();
+  });
+  function redrawChips() { chips.replaceChildren(...files.map((f, i) => h('span', { class: 'chip' }, f.name, h('button', { class: 'btn', style: 'padding:0 6px;margin-left:6px', onclick: () => { files.splice(i, 1); redrawChips(); }, 'aria-label': 'Remove ' + f.name }, '×')))); }
+  async function pick(code) {
+    cur = code; localStorage.setItem('nx.chat.agent', code); lastKey = ''; drawList(); await history();
+  }
+  function drawList() {
+    list.replaceChildren(...S.agents.map(a => h('button', { 'aria-pressed': String(a.code === cur), onclick: () => pick(a.code) }, avatar(a, 30), h('span', {}, a.short, h('div', { class: 'mute', style: 'font-size:11px' }, a.status_label)))));
+    const a = agentBy(cur); title.textContent = a ? a.name : 'Chat';
+  }
+  async function history() {
+    if (!cur) return;
+    const d = await api('/chat/history?agent=' + encodeURIComponent(cur) + '&limit=80');
+    const key = cur + JSON.stringify(d.messages.map(m => [m.at, m.text.length, m.thinking]));
+    if (key === lastKey) return; lastKey = key;
+    const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+    msgs.replaceChildren(...(d.messages.length ? d.messages.map(msgEl) : [empty('Say hello to ' + ((agentBy(cur) || {}).short || 'your agent') + '.')]));
+    if (atBottom) msgs.scrollTop = msgs.scrollHeight;
+  }
+  function msgEl(m) {
+    const el = h('div', { class: 'msg ' + m.role });
+    if (m.thinking) el.append(h('span', { class: 'dots' }, 'Thinking'));
+    else if (m.role === 'agent') el.append(md(m.text)); else el.append(m.text);
+    (m.files || []).forEach(f => el.append(h('div', {}, h('a', { href: f.url, target: '_blank', rel: 'noopener' }, f.name))));
+    if (!m.thinking) {
+      const meta = h('small', {}, fmtT(m.at) + (m.ms ? ' · ' + fmtDur(m.ms / 1000) : ''));
+      if (m.role === 'agent') {
+        meta.append(' · ', h('a', { href: '#', onclick: e => { e.preventDefault(); act(null, () => api('/docs/from-chat', { agent: cur, text: m.text }), 'Saved to Docs'); } }, 'Save as doc'),
+          ' · ', h('a', { href: '#', onclick: e => { e.preventDefault(); speak(m.text, cur); } }, 'Speak'));
+      }
+      el.append(meta);
+    }
+    return el;
+  }
+  async function send() {
+    const text = box.value.trim(); if ((!text && !files.length) || sending || !cur) return;
+    sending = true; sendBtn.disabled = true; const sendFiles = files; files = []; redrawChips(); box.value = '';
+    msgs.append(h('div', { class: 'msg you' }, text), h('div', { class: 'msg agent' }, h('span', { class: 'dots' }, 'Thinking'))); msgs.scrollTop = msgs.scrollHeight;
+    try {
+      const r = await api('/chat', { agent: cur, text, files: sendFiles });
+      if (r.left_behind) toast('Left behind: ' + r.left_behind.map(x => x.name + ' (' + x.reason + ')').join('; '), true);
+    } catch (e) { fail(e); }
+    sending = false; sendBtn.disabled = false; lastKey = ''; await history(); msgs.scrollTop = msgs.scrollHeight;
+  }
+  poll(async () => { if (!S.agents.length) await loadAgents(); if (!cur || !agentBy(cur)) cur = (S.agents[0] || {}).code; drawList(); if (!sending) await history(); }, 3500);
+});
+
+let currentAudio = null;
+async function speak(text, agent) {
+  try {
+    const r = await fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text.slice(0, 1500), agent }) });
+    if ((r.headers.get('Content-Type') || '').includes('json')) throw new Error((await r.json()).error);
+    const url = URL.createObjectURL(await r.blob()); currentAudio && currentAudio.pause(); currentAudio = new Audio(url); currentAudio.onended = () => URL.revokeObjectURL(url); await currentAudio.play();
+  } catch (e) { fail(e); }
+}
+
+/* ---- missions ---- */
+page('missions', 'Missions', root => {
+  const listEl = h('div', { class: 'col' }), dlg = h('dialog'), openIds = new Set();
+  let limits = { time: [60], steps: [4] };
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Missions'), h('p', { class: 'sub' }, 'Give the crew an objective. They plan it, you approve it, they run it.')), h('div', { class: 'sp' }),
+    h('button', { class: 'btn pri', onclick: openLaunch }, 'New mission')), listEl, dlg);
+  const run = async (m, action, note) => { await api('/missions/action', { id: m.id, action, note }); await refresh(); };
+  function card(m) {
+    const btns = [], B = (l, a, cls, note) => btns.push(h('button', { class: 'btn ' + (cls || ''), onclick: e => act(e.target, async () => {
+      let n = ''; if (note) { n = prompt(note); if (n === null) return; } if (a === 'cancel' && !confirm('Cancel ' + m.id + '?')) return; await run(m, a, n); }) }, l));
+    ({ awaiting_approval: () => { B('Approve and run', 'approve', 'pri'); B('Replan', 'replan'); B('Cancel', 'cancel', 'bad'); },
+       planning: () => B('Cancel', 'cancel', 'bad'), running: () => B('Stop', 'stop', 'bad'),
+       review: () => { B('Accept', 'accept', 'pri'); B('Send back', 'send_back', '', 'What should change?'); B('Replan', 'replan'); },
+       stopped: () => { B('Replan', 'replan'); B('Clear', 'clear'); }, cancelled: () => B('Clear', 'clear'), delivered: () => B('Clear', 'clear') }[m.status] || (() => {}))();
+    const d = h('details', { open: openIds.has(m.id) ? true : null, ontoggle: e => e.target.open ? openIds.add(m.id) : openIds.delete(m.id) }, h('summary', {}, 'Steps and events'),
+      h('ul', { class: 'steps' }, m.steps.map(s => h('li', {}, pill(s.status), h('span', { class: 'chip' }, s.agent), s.title))),
+      h('div', { class: 'mute' }, m.events.slice(0, 12).map(e => h('div', {}, fmtT(e.ts) + ' · ' + e.text))));
+    return h('div', { class: 'card col' }, h('div', { class: 'row' }, h('strong', {}, m.id), h('span', {}, m.name), h('div', { class: 'sp' }), pill(m.status),
+      m.time_left_s != null ? h('span', { class: 'mute' }, fmtDur(m.time_left_s) + ' left') : null),
+      h('div', { class: 'mute' }, m.objective), m.error ? h('div', { style: 'color:var(--bad)' }, m.error) : null, d,
+      m.result ? h('div', {}, h('button', { class: 'btn', onclick: () => showResult(m) }, 'Read the report')) : null, h('div', { class: 'row' }, btns));
+  }
+  function showResult(m) { dlg.replaceChildren(h('div', { style: 'max-height:70vh;overflow:auto' }, md(m.result)), h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close'))); dlg.showModal(); }
+  function openLaunch() {
+    const name = h('input', { placeholder: 'Short name' }), obj = h('textarea', { rows: 4, placeholder: 'What should the crew achieve?' });
+    const sel = (opts, def) => h('select', {}, opts.map(o => h('option', { value: o, selected: o === def }, o)));
+    const time = sel(limits.time, 60), steps = sel(limits.steps, 4), len = sel(['short', 'medium', 'long'], 'medium'), review = h('input', { type: 'checkbox', checked: true });
+    const auto = h('input', { type: 'checkbox', checked: true }), picks = S.agents.map(a => [a, h('input', { type: 'checkbox' })]);
+    dlg.replaceChildren(h('h2', {}, 'New mission'), h('label', {}, 'Name'), name, h('label', {}, 'Objective'), obj,
+      h('div', { class: 'row' }, auto, h('span', {}, 'Let the Executor choose the team')),
+      h('div', { class: 'chips' }, picks.map(([a, c]) => h('label', { style: 'display:inline-flex;gap:4px;margin:0' }, c, a.short))),
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Time limit (min)'), time), h('div', {}, h('label', {}, 'Max steps'), steps), h('div', {}, h('label', {}, 'Length'), len)),
+      h('div', { class: 'row' }, review, h('span', {}, 'Review before delivering')),
+      h('div', { class: 'row', style: 'margin-top:14px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+        h('button', { class: 'btn pri', onclick: e => act(e.target, async () => {
+          const r = await api('/missions', { name: name.value, objective: obj.value, auto_team: auto.checked, agents: picks.filter(([, c]) => c.checked).map(([a]) => a.code),
+            time_limit_min: +time.value, max_steps: +steps.value, length: len.value, review: review.checked });
+          dlg.close(); toast(r.id + ' is being planned'); await refresh(); }) }, 'Plan it')));
+    dlg.showModal();
+  }
+  const refresh = poll(async () => {
+    if (!S.agents.length) await loadAgents();
+    const d = await api('/missions'); limits = d.limits;
+    listEl.replaceChildren(...(d.missions.length ? d.missions.map(card) : [empty('No missions yet. Press “New mission”.')]));
+  }, 4000);
+});
+
+/* ---- traffic ---- */
+page('traffic', 'Traffic', root => {
+  const el = h('div', { class: 'col' });
+  root.append(h('h1', {}, 'Traffic'), h('p', { class: 'sub' }, 'The hand-offs on the Hermes board: who briefed whom, and what came back.'), el);
+  poll(async () => {
+    const d = (await api('/traffic?limit=60')).exchanges.slice().reverse();
+    el.replaceChildren(...(d.length ? d.map(x => h('div', { class: 'card col' },
+      h('div', { class: 'row' }, h('span', { class: 'chip' }, x.from), '→', h('span', { class: 'chip' }, x.to), h('strong', {}, x.title), h('div', { class: 'sp' }), x.mission ? h('span', { class: 'chip' }, x.mission) : null, pill(x.failed ? 'failed' : x.status)),
+      h('div', { class: 'mute' }, 'Sent ' + fmtT(x.sent_at) + (x.waiting_on.length ? ' · waiting on ' + x.waiting_on.join(', ') : '')),
+      h('details', {}, h('summary', {}, 'Brief'), h('pre', { class: 'mono', style: 'white-space:pre-wrap' }, x.brief)),
+      x.reply ? h('div', {}, h('div', { class: 'mute' }, 'Reply ' + fmtT(x.reply.ended_at)), md(x.reply.summary || x.reply.error || '')) : h('div', { class: 'mute' }, 'Nothing has come back yet.'))) : [empty('No hand-offs yet.')]));
+  }, 6000);
+});
+
+/* ---- docs ---- */
+page('docs', 'Docs', root => {
+  let docs = [], sel = null, editing = false, q = '';
+  const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'card col' }), search = h('input', { type: 'search', placeholder: 'Search docs', 'aria-label': 'Search docs', oninput: () => { q = search.value.toLowerCase(); drawList(); } });
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Docs'), h('p', { class: 'sub' }, 'Everything the crew has written, and what you wrote.')), h('div', { class: 'sp' }), h('button', { class: 'btn pri', onclick: () => openDoc(null, true) }, 'New doc')),
+    h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, listEl), view));
+  function drawList() {
+    const rows = docs.filter(d => !q || (d.title + d.excerpt + d.agent).toLowerCase().includes(q));
+    listEl.replaceChildren(...(rows.length ? rows.map(d => h('button', { 'aria-pressed': String(d.id === sel), onclick: () => openDoc(d.id) }, h('span', {}, h('strong', {}, d.title), h('div', { class: 'mute', style: 'font-size:12px' }, d.agent + ' · ' + d.status + ' · ' + d.words + ' words')))) : [h('div', { class: 'mute' }, 'No documents.')]));
+  }
+  async function openDoc(id, isNew) {
+    editing = !!isNew; sel = id; drawList();
+    if (isNew) return edit({ id: null, title: '', text: '', status: 'Saved' });
+    const d = (await api('/docs/read?id=' + encodeURIComponent(id))).doc;
+    view.replaceChildren(h('div', { class: 'row' }, h('h2', {}, d.title), h('div', { class: 'sp' }), pill(d.status === 'Delivered' ? 'delivered' : 'pending', d.status),
+      h('button', { class: 'btn', onclick: () => edit(d) }, 'Edit'), h('a', { class: 'btn', href: '/api/docs/download?id=' + encodeURIComponent(id) }, 'Download'),
+      h('button', { class: 'btn bad', onclick: e => confirm('Delete this document? A copy is kept.') && act(e.target, async () => { await api('/docs/delete', { id }); sel = null; view.replaceChildren(empty('Deleted.')); await load(); }, 'Deleted') }, 'Delete')),
+      h('div', { class: 'mute' }, d.agent + ' · updated ' + fmtT(d.updated)), md(d.text));
+  }
+  function edit(d) {
+    const t = h('input', { value: d.title, placeholder: 'Title', 'aria-label': 'Title' }), x = h('textarea', { rows: 20, value: d.text, 'aria-label': 'Text' });
+    view.replaceChildren(h('h2', {}, d.id ? 'Edit' : 'New doc'), t, x, h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: e => act(e.target, async () => {
+      const r = await api('/docs/save', { id: d.id || undefined, title: t.value, text: x.value }); await load(); await openDoc(r.doc.id); }, 'Saved') }, 'Save'), h('button', { class: 'btn', onclick: () => d.id ? openDoc(d.id) : view.replaceChildren(empty('Cancelled.')) }, 'Cancel')));
+  }
+  async function load() { docs = (await api('/docs')).docs; drawList(); }
+  view.append(empty('Pick a document, or start a new one.'));
+  poll(load, 15000);
+});
+
+/* ---- schedule ---- */
+page('schedule', 'Schedule', root => {
+  const st = h('div', { class: 'pill' }), body = h('div', {});
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Schedule'), h('p', { class: 'sub' }, 'Standing orders: jobs the crew runs by themselves.')), h('div', { class: 'sp' }), st), body);
+  const doit = (j, a, ok) => e => act(e.target, async () => { await api('/cron/action', { agent: j.agent, id: j.id, action: a }); await refresh(); }, ok);
+  const refresh = poll(async () => {
+    const d = await api('/cron'), live = d.jobs.filter(j => j.live).length;
+    st.className = 'pill ' + (d.scheduler.running ? 'ok' : 'failed'); st.textContent = d.scheduler.running ? 'Scheduler running · heartbeat ' + d.scheduler.heartbeat_s + 's ago' : 'Scheduler stopped';
+    body.replaceChildren(d.jobs.length ? h('div', { class: 'card' }, h('p', { class: 'mute' }, 'LIVE ' + live + ' of ' + d.jobs.length), h('table', {}, h('thead', {}, h('tr', {}, ['Job', 'Agent', 'When', 'Next', 'Last', ''].map(x => h('th', {}, x)))),
+      h('tbody', {}, d.jobs.map(j => h('tr', {}, h('td', {}, h('strong', {}, j.name), h('div', { class: 'mute' }, (j.prompt || '').slice(0, 90))), h('td', {}, j.agent_name), h('td', {}, j.english),
+        h('td', {}, fmtT(j.next_run_at)), h('td', {}, j.last_run_at ? fmtT(j.last_run_at) + ' · ' + (j.last_status || '') : '–'),
+        h('td', { class: 'row' }, h('button', { class: 'btn', onclick: doit(j, 'run', 'Asked to run it') }, 'Run'), h('button', { class: 'btn', onclick: doit(j, j.live ? 'pause' : 'resume') }, j.live ? 'Pause' : 'Resume'),
+          h('button', { class: 'btn bad', onclick: e => confirm('Delete ' + j.name + '?') && doit(j, 'delete', 'Deleted')(e) }, 'Delete'))))))) :
+      empty('No scheduled jobs yet. Ask an agent in Chat for something recurring, for example “every morning at 8, brief me on what matters”.'));
+  }, 10000);
+});
+
+/* ---- fleet: hire, rename, remove, models, portraits, team ---- */
+page('fleet', 'Fleet', root => {
+  const tb = h('div', { class: 'grid' }), team = h('div', { class: 'row' }), dlg = h('dialog');
+  let models = { providers: [], agents: [] };
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Fleet'), h('p', { class: 'sub' }, 'Hire, rename and let go of agents, and keep their picture of the team in sync.')), h('div', { class: 'sp' }), team, h('button', { class: 'btn pri', onclick: hire }, 'Hire an agent')), tb, dlg);
+  async function drawTeam() {
+    const d = await api('/workforce/team'); team.replaceChildren(pill(d.in_sync ? 'ok' : 'strain', d.in_sync ? 'Team lists in sync' : 'Team lists out of sync'),
+      h('button', { class: 'btn', onclick: e => act(e.target, async () => { const r = await api('/workforce/team/sync', {}); await draw(); return r; }, 'Team lists rewritten') }, 'Sync now'));
+  }
+  async function draw() {
+    await loadAgents(); try { models = await api('/models'); } catch (e) { /* models are optional */ }
+    tb.replaceChildren(...S.agents.map(a => {
+      const prov = (models.providers.find(p => p.provider === ((models.agents.find(x => x.code === a.code) || {}).provider)) || { models: [] }).models;
+      const msel = h('select', { 'aria-label': 'Model for ' + a.short }, [h('option', { value: '' }, a.model || 'model'), ...prov.filter(m => m !== a.model).map(m => h('option', { value: m }, m))]);
+      const up = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, onchange: () => upload(a.code, up) });
+      return h('div', { class: 'card col' }, h('div', { class: 'row' }, avatar(a, 44), h('div', {}, h('strong', {}, a.name), h('div', { class: 'mute' }, a.code + ' · ' + a.profile)), h('div', { class: 'sp' }), pill(a.status, a.status_label)),
+        h('div', { class: 'mute' }, a.role), h('div', { class: 'row' }, msel, h('button', { class: 'btn', onclick: e => msel.value && act(e.target, async () => { await api('/models/assign', { agent: a.code, model: msel.value }); await draw(); }, 'Model changed') }, 'Set model')),
+        h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => up.click() }, 'Picture'), up, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/avatars/set', { owner: a.code, reset: true }); await draw(); }) }, 'Reset picture'),
+          h('button', { class: 'btn', onclick: e => { const n = prompt('New name for ' + a.short + ' (up to 3 words)'); n && act(e.target, async () => { await api('/workforce/rename', { code: a.code, name: n }); await draw(); }, 'Renamed'); } }, 'Rename'),
+          a.profile !== 'default' ? h('button', { class: 'btn bad', onclick: e => { const c = prompt('Type "' + a.short + '" to remove this agent. It is archived first.'); c && act(e.target, async () => { const r = await api('/workforce/remove', { code: a.code, confirm: c }); toast('Archived to ' + r.archive); await draw(); }); } }, 'Remove') : null));
+    }));
+    drawTeam();
+  }
+  async function upload(code, input) {
+    const f = input.files[0]; if (!f) return;
+    const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
+    await act(null, async () => { await api('/avatars/set', { owner: code, upload: data }); await draw(); }, 'Picture updated');
+  }
+  async function hire() {
+    const lib = (await api('/workforce/library')).templates, role = h('select', {}, [h('option', { value: '' }, 'Custom (write directions)'), ...lib.map(t => h('option', { value: t.slug }, t.role))]),
+      name = h('input', { placeholder: 'Name, e.g. Finance' }), dir = h('textarea', { rows: 9, placeholder: 'Directions: who this agent is and what it does' }),
+      allm = [...new Set(models.providers.flatMap(p => p.models))], model = h('select', {}, [h('option', { value: '' }, 'Same model as the Executor'), ...allm.map(m => h('option', { value: m }, m))]);
+    role.onchange = () => { const t = lib.find(x => x.slug === role.value); if (t) { name.value = t.role; dir.value = t.directions; } };
+    const go = h('button', { class: 'btn pri', onclick: e => act(e.target, async () => {
+      go.textContent = 'Hiring… about a minute'; const r = await api('/workforce/deploy', { template: role.value || undefined, name: name.value, directions: dir.value || undefined, model: model.value || undefined });
+      dlg.close(); toast(r.agent.name + ' is on the crew (' + r.seconds + 's)'); await draw(); }).finally(() => go.textContent = 'Hire') }, 'Hire');
+    dlg.replaceChildren(h('h2', {}, 'Hire an agent'), h('label', {}, 'Role'), role, h('label', {}, 'Name'), name, h('label', {}, 'Directions'), dir, h('label', {}, 'Model'), model,
+      h('p', { class: 'mute' }, 'The agent gets a copy of your login and must answer a test turn before it counts. If anything fails it is rolled back.'),
+      h('div', { class: 'row' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'), go));
+    dlg.showModal();
+  }
+  draw();
+  poll(async () => { await loadAgents(); }, 20000);
+});
+
+/* ---- health ---- */
+page('health', 'Health', root => {
+  const top = h('div', { class: 'tiles' }), charts = h('div', { class: 'two' }), tables = h('div', { class: 'two', style: 'margin-top:14px' }), diag = h('div', { class: 'card', style: 'margin-top:14px' });
+  root.append(h('h1', {}, 'Health'), h('p', { class: 'sub' }, 'What this machine is doing.'), top, charts, tables, diag);
+  poll(async () => {
+    const d = await api('/health'), hs = d.history, last = a => a[a.length - 1];
+    top.replaceChildren(tile('CPU', d.cpu.pct == null ? '–' : d.cpu.pct.toFixed(0) + '%', d.host.cores + ' cores · load ' + d.host.load.join(' ')), tile('Memory', d.memory.pct + '%', d.memory.used_gb + ' / ' + d.memory.total_gb + ' GB · agents ' + d.memory.agent_gb + ' GB'),
+      tile('Disk', d.disk.pct + '%', d.disk.free_gb + ' GB free · ' + d.disk.kind), tile('Network', (d.network.mb_s == null ? '–' : d.network.mb_s) + ' MB/s'), tile('Connections', d.connections), tile('Uptime', d.host.uptime, d.host.hostname));
+    charts.replaceChildren(...[['CPU %', hs.cpu], ['Memory %', hs.ram], ['Disk %', hs.disk], ['Network MB/s', hs.network]].map(([l, v]) => h('div', { class: 'card' }, h('div', { class: 'row' }, h('strong', {}, l), h('div', { class: 'sp' }), h('span', { class: 'mute' }, last(v) == null ? '–' : last(v))), spark(v.map(x => x || 0), 240, 60))));
+    tables.replaceChildren(h('div', { class: 'card' }, h('h3', {}, 'Busiest processes'), h('table', {}, h('thead', {}, h('tr', {}, ['Process', 'Agent', 'CPU %', 'Mem GB'].map(x => h('th', {}, x)))), h('tbody', {}, d.processes.top.map(p => h('tr', {}, h('td', { title: p.what }, p.name), h('td', {}, p.agent || ''), h('td', {}, p.cpu), h('td', {}, p.mem_gb)))))),
+      h('div', { class: 'card' }, h('h3', {}, 'Disks'), ...d.volumes.map(v => h('div', {}, h('div', { class: 'row' }, h('span', {}, v.mount), h('span', { class: 'sp' }), h('span', { class: 'mute' }, v.used_gb + ' / ' + v.total_gb + ' GB · ' + v.what)), bar(v.pct))), h('p', { class: 'mute' }, d.host.os + ' · ' + d.host.kernel + ' · ' + d.host.timezone)));
+    const dg = d.diagnostics;
+    diag.replaceChildren(h('div', { class: 'row' }, h('h3', {}, 'Diagnostics'), pill(dg.status === 'needs a look' ? 'needs' : dg.status, dg.status), h('span', { class: 'mute' }, dg.passed + ' of ' + dg.checks + ' passed')),
+      ...dg.items.map(i => h('div', { class: 'row' }, h('span', { style: 'color:' + (i.ok ? 'var(--ok)' : 'var(--bad)') }, i.ok ? '✓' : '✗'), h('span', {}, i.name), h('span', { class: 'mute' }, i.detail))));
+  }, 3000);
+});
+
+/* ---- files ---- */
+page('files', 'Files', root => {
+  let tree = null, ag = null, path = null, mtime = null;
+  const left = h('div', { class: 'card col' }), right = h('div', { class: 'card col' });
+  root.append(h('h1', {}, 'Files'), h('p', { class: 'sub' }, 'The few files a person is meant to edit. Every save keeps a backup first.'), h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, left, right));
+  function drawLeft() {
+    const a = tree.agents.find(x => x.code === ag) || tree.agents[0]; ag = a.code;
+    left.replaceChildren(h('select', { 'aria-label': 'Agent', onchange: e => { ag = e.target.value; path = null; drawLeft(); } }, tree.agents.map(x => h('option', { value: x.code, selected: x.code === ag }, x.name + ' (' + x.count + ')'))),
+      ...a.groups.map(g => h('div', {}, h('h3', {}, g.label), h('div', { class: 'mute', style: 'font-size:12px' }, g.note), h('div', { class: 'list col' }, g.files.map(f => h('button', { 'aria-pressed': String(f.path === path), onclick: () => open(f.path) }, f.name, f.sensitive ? h('span', { class: 'chip' }, 'sensitive') : null))))),
+      h('div', { class: 'mute' }, tree.backups_total + ' backups kept'));
+  }
+  async function open(p) {
+    path = p; drawLeft(); const d = await api('/files/read?agent=' + ag + '&path=' + encodeURIComponent(p)); mtime = d.mtime;
+    const ta = h('textarea', { rows: 24, class: 'mono', value: d.text, 'aria-label': p }), bk = h('div', { class: 'mute' });
+    right.replaceChildren(h('div', { class: 'row' }, h('h2', {}, p), d.sensitive ? h('span', { class: 'pill strain' }, 'sensitive') : null), ta,
+      h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { const r = await api('/files/write', { agent: ag, path: p, text: ta.value, mtime }); mtime = r.mtime; await backups(); }, 'Saved. A backup was kept.') }, 'Save'),
+        h('button', { class: 'btn', onclick: () => open(p) }, 'Revert')), bk);
+    async function backups() { const b = (await api('/files/backups?agent=' + ag + '&path=' + encodeURIComponent(p))).backups; bk.textContent = b.length ? 'Backups: ' + b.slice(0, 5).map(x => x.name.split('.').slice(-1)[0] + ' (' + fmtT(x.mtime) + ')').join(' · ') : 'No backups yet.'; }
+    backups();
+  }
+  right.append(empty('Pick a file.'));
+  (async () => { try { tree = await api('/files/tree'); ag = ag || tree.agents[0].code; drawLeft(); } catch (e) { fail(e); } })();
+});
+
+/* ---- terminal ---- */
+function loadScript(src) { return new Promise((res, rej) => { if ([...document.scripts].some(s => s.src.endsWith(src))) return res(); const s = h('script', { src }); s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.append(s); }); }
+page('terminal', 'Terminal', root => {
+  const box = h('div', { class: 'term', role: 'application', 'aria-label': 'Terminal' }), status = h('span', { class: 'pill' }, 'closed'), quick = h('div', { class: 'chips' });
+  const rt = h('select', { 'aria-label': 'Runtime' }, ['shell', 'bash', 'python', 'node'].map(x => h('option', {}, x)));
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Terminal'), h('p', { class: 'sub' }, 'A real shell on this machine. Anyone who can reach this page can use it.')), h('div', { class: 'sp' }), rt, status,
+    h('button', { class: 'btn', onclick: () => connect(true) }, 'New session'), h('button', { class: 'btn bad', onclick: closeSess }, 'End session')), quick, box);
+  let term, fit, es, sid = sessionStorage.getItem('nx.term.id'), q = Promise.resolve(), ro;
+  const send = d => { q = q.then(() => api('/terminal/input', { id: sid, data: d })).catch(() => {}); };
+  async function drawQuick() {
+    const cmds = (await api('/terminal/commands')).commands;
+    quick.replaceChildren(...cmds.map(c => h('span', { class: 'chip' }, h('a', { href: '#', onclick: e => { e.preventDefault(); sid && send(c.command + '\r'); term && term.focus(); } }, c.label), h('a', { href: '#', 'aria-label': 'Remove ' + c.label, style: 'margin-left:6px;color:var(--mute)', onclick: e => { e.preventDefault(); act(null, async () => { await api('/terminal/commands', { remove: c.id }); await drawQuick(); }); } }, '×'))),
+      h('button', { class: 'btn', style: 'padding:0 10px', onclick: () => { const label = prompt('Label (up to 40 characters)'); const command = label && prompt('Command (one line)'); command && act(null, async () => { await api('/terminal/commands', { label, command }); await drawQuick(); }); } }, '+ quick command'));
+  }
+  async function connect(fresh) {
+    es && es.close(); term.reset();
+    try {
+      const r = await api('/terminal/open', { runtime: rt.value, cols: term.cols, rows: term.rows, id: fresh ? undefined : sid || undefined }); sid = r.session.id; sessionStorage.setItem('nx.term.id', sid);
+      status.className = 'pill ok'; status.textContent = (r.resumed ? 'resumed ' : '') + r.session.user + '@' + r.session.host;
+    } catch (e) { return fail(e); }
+    es = new EventSource('/api/terminal/stream?id=' + encodeURIComponent(sid));
+    es.onmessage = e => { const b = atob(e.data), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); term.write(u); };
+    es.addEventListener('gap', e => term.write('\r\n[some output was dropped: ' + JSON.parse(e.data).dropped + ' chunks]\r\n'));
+    es.addEventListener('exit', () => { es.close(); status.className = 'pill failed'; status.textContent = 'ended'; term.write('\r\n[session ended]\r\n'); sessionStorage.removeItem('nx.term.id'); sid = null; });
+    term.focus();
+  }
+  async function closeSess() { if (!sid) return; es && es.close(); await act(null, () => api('/terminal/close', { id: sid })); sid = null; sessionStorage.removeItem('nx.term.id'); status.className = 'pill'; status.textContent = 'closed'; term.reset(); }
+  (async () => {
+    try {
+      if (!document.querySelector('link[href="/lib/xterm/xterm.css"]')) document.head.append(h('link', { rel: 'stylesheet', href: '/lib/xterm/xterm.css' }));
+      await loadScript('/lib/xterm/xterm.js'); await loadScript('/lib/xterm/addon-fit.js');
+    } catch (e) { return box.replaceWith(empty('The terminal library is missing from ~/nexora/lib/xterm. ' + e.message)); }
+    term = new Terminal({ fontFamily: 'ui-monospace, Menlo, Consolas, monospace', fontSize: 14, cursorBlink: true, theme: { background: '#000000' } });
+    fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(box); fit.fit();
+    term.onData(send);
+    ro = new ResizeObserver(() => { try { fit.fit(); sid && api('/terminal/resize', { id: sid, cols: term.cols, rows: term.rows }).catch(() => {}); } catch (e) { } }); ro.observe(box);
+    cleanups.push(() => { es && es.close(); ro.disconnect(); term.dispose(); });   // the session itself stays alive for a return visit
+    drawQuick(); connect(false);
+  })();
+});
+
+/* ---- voice ---- */
+page('voice', 'Voice', root => {
+  const body = h('div', { class: 'col' });
+  root.append(h('h1', {}, 'Voice'), h('p', { class: 'sub' }, 'How the crew speaks to you.'), body);
+  async function draw() {
+    const c = await api('/voice/config'), save = (patch, ok) => e => act(e && e.target, async () => { await api('/voice/config', patch); await draw(); }, ok);
+    const key = h('input', { type: 'password', placeholder: 'ElevenLabs key', autocomplete: 'off', 'aria-label': 'ElevenLabs key' }), tt = h('input', { placeholder: 'Type something to hear', style: 'flex:1;min-width:200px', value: 'Hello. This is a test of the crew voice.' }), who = h('select', {}, S.agents.map(a => h('option', { value: a.code }, a.short)));
+    const speed = h('input', { type: 'range', min: .5, max: 2, step: .1, value: c.speed, 'aria-label': 'Speed', onchange: e => save({ speed: +e.target.value })() });
+    body.replaceChildren(
+      h('div', { class: 'modes' }, Object.entries(c.modes).map(([k, m]) => h('button', { class: 'mode', 'aria-pressed': String(c.mode === +k), onclick: save({ mode: +k }, 'Mode changed') }, h('strong', {}, k + ' · ' + m.name), h('div', { class: 'mute' }, m.note), h('div', { class: 'chips' }, m.tags.map(t => h('span', { class: 'chip' }, t)))))),
+      h('div', { class: 'card col' }, h('div', { class: 'row' }, h('strong', {}, 'Local engine'), pill(c.engine_up ? 'ok' : 'failed', c.engine_up ? 'running' : c.engine_installed ? 'not answering' : 'not installed'), c.engine_loading ? h('span', { class: 'mute' }, 'loading…') : null),
+        c.engine_error ? h('div', { style: 'color:var(--bad)' }, c.engine_error) : null, !c.engine_up ? h('div', { class: 'mono' }, c.start_command) : null,
+        h('div', { class: 'row' }, h('label', { style: 'margin:0' }, 'Speed ' + c.speed), speed, h('label', { style: 'margin:0;display:flex;gap:6px' }, h('input', { type: 'checkbox', checked: c.auto_greet, onchange: e => save({ auto_greet: e.target.checked })() }), 'Greet me when I pick an agent'))),
+      h('div', { class: 'card col' }, h('h3', {}, 'Who sounds like what'), h('table', {}, h('tbody', {}, S.agents.map(a => h('tr', {}, h('td', {}, a.name), h('td', {}, h('select', { 'aria-label': 'Voice for ' + a.short, onchange: e => save({ cast: { [a.code]: e.target.value } }, 'Voice changed')() }, (c.piper_voices.length ? c.piper_voices : [c.cast[a.code]]).map(v => h('option', { value: v, selected: v === c.cast[a.code] }, v))))))))),
+      h('div', { class: 'card col' }, h('h3', {}, 'Try it'), h('div', { class: 'row' }, who, tt, h('button', { class: 'btn pri', onclick: () => speak(tt.value, who.value) }, 'Speak'), h('button', { class: 'btn', onclick: async () => { try { const g = await api('/greeting/text?agent=' + who.value); toast(g.text); } catch (e) { fail(e); } speakGreeting(who.value); } }, 'Greeting'))),
+      h('div', { class: 'card col' }, h('h3', {}, 'ElevenLabs'), h('div', { class: 'mute' }, c.el_key_present ? 'A key is saved. Studio and Both modes can use it.' : 'Optional. Needed for modes 2 and 3 and for speaking to the crew through the microphone.'),
+        h('div', { class: 'row' }, key, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/voice/elevenlabs-key', { key: key.value }); key.value = ''; await draw(); }, 'Key checked and saved') }, 'Save key'))));
+  }
+  async function speakGreeting(code) {
+    try { const r = await fetch('/api/greeting?agent=' + code); if ((r.headers.get('Content-Type') || '').includes('json')) throw new Error((await r.json()).error); const u = URL.createObjectURL(await r.blob()); await new Audio(u).play(); } catch (e) { fail(e); }
+  }
+  loadAgents().then(draw).catch(fail);
+});
+
+/* ---- settings ---- */
+page('settings', 'Settings', root => {
+  const body = h('div', { class: 'col' });
+  root.append(h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'Who is running this, and how it looks on this device.'), body);
+  const THEMES = [['ember', 'Ember'], ['ocean', 'Ocean'], ['forest', 'Forest'], ['violet', 'Violet'], ['paper', 'Paper (light)']];
+  async function draw() {
+    await loadSettings(); const s = S.settings;
+    const dn = h('input', { value: s.display_name, maxlength: 24, placeholder: 'First name', 'aria-label': 'Display name' }), zones = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['UTC'];
+    const tz = h('input', { value: s.timezone, list: 'zones', 'aria-label': 'Time zone' }), dl = h('datalist', { id: 'zones' }, zones.map(z => h('option', { value: z }))), eng = h('select', { 'aria-label': 'Voice engine' }, ['local', 'studio', 'both'].map(x => h('option', { selected: x === s.voice_engine }, x)));
+    const up = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true, onchange: async () => { const f = up.files[0]; if (!f) return; const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); }); await act(null, async () => { await api('/avatars/set', { owner: 'operator', upload: data }); await draw(); }, 'Picture updated'); } });
+    body.replaceChildren(
+      h('div', { class: 'card col' }, h('h3', {}, 'You'), h('div', { class: 'mute' }, 'The crew calls you ' + s.operator_name + '. That comes from their own files and cannot be changed here.'),
+        h('label', {}, 'Display name (shown in the header)'), dn, h('label', {}, 'Time zone'), tz, dl, h('label', {}, 'Voice engine'), eng,
+        h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/settings', { settings: { display_name: dn.value, timezone: tz.value, voice_engine: eng.value } }); await draw(); header(); }, 'Saved') }, 'Save'),
+          h('button', { class: 'btn', onclick: () => up.click() }, 'Your picture'), up, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/avatars/set', { owner: 'operator', reset: true }); await draw(); }) }, 'Remove picture'))),
+      h('div', { class: 'card col' }, h('h3', {}, 'Palette (saved on this device)'), h('div', { class: 'row' }, THEMES.map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(document.documentElement.dataset.theme === k), style: document.documentElement.dataset.theme === k ? 'border-color:var(--accent)' : '', onclick: () => { document.documentElement.dataset.theme = k; localStorage.setItem('nx.theme', k); draw(); } }, l)))));
+  }
+  draw().catch(fail);
+});
+
+/* ---------- shell: nav, header, router, pulse ---------- */
+async function loadSettings() {
+  S.settings = (await api('/settings')).settings;
+  try { S.op = (await api('/avatars/operator')).avatar; } catch (e) { S.op = null; }
+}
+function header() {
+  const name = displayName();
+  $('#hello').textContent = name ? 'Hello, ' + name : 'NEXORA';
+  const av = $('#opav'); av.replaceChildren(); av.style.background = '';
+  if (S.op && S.op.url) av.append(h('img', { src: S.op.url, alt: '', style: 'width:100%;height:100%;object-fit:cover' })); else av.textContent = (name || '?')[0].toUpperCase();
+  $('#tz').textContent = tzOf();
+}
+function tick() { $('#time').textContent = new Date().toLocaleTimeString([], { timeZone: tzOf(), hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+function route() {
+  cleanups.forEach(f => { try { f(); } catch (e) { } }); cleanups = [];
+  const id = location.hash.slice(1) || 'cockpit', p = PAGES.find(x => x.id === id) || PAGES[0];
+  $('#nav').querySelectorAll('a').forEach(a => a.getAttribute('href') === '#' + p.id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
+  const main = $('#main'); main.replaceChildren(); document.title = p.label + ' · NEXORA';
+  try { p.fn(main); } catch (e) { main.append(empty('This page failed to load: ' + e.message)); console.error(e); }
+}
+async function pulse() {
+  try {
+    const d = await loadAgents(); S.fails = 0; $('#banner').classList.remove('on');
+    const g = (d.fleet.gateway || {}); const el = $('#gw'); el.className = 'pill ' + (g.running ? 'ok' : 'failed'); el.textContent = g.running ? 'gateway up' : 'gateway down';
+  } catch (e) { if (++S.fails >= 2) $('#banner').classList.add('on'); }
+}
+(async () => {
+  $('#nav').append(h('div', { class: 'brand' }, 'NEXORA'), ...PAGES.map(p => h('a', { href: '#' + p.id }, p.label)));
+  try { await loadSettings(); } catch (e) { }
+  header(); tick(); setInterval(tick, 1000); pulse(); setInterval(pulse, 5000); setInterval(() => loadSettings().then(header).catch(() => { }), 60000);
+  addEventListener('hashchange', route); route();
+})();
+</script>
+</body>
+</html>

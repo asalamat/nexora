@@ -17,3 +17,6 @@ __pycache__/
 lib/mediapipe/
 # Keeps every data subfolder alive in a clone: git does not track empty directories.
 !data/*/.gitkeep
+
+# The users copies of the tutorial guides, not part of the build.
+NEXORA-*-KomputerMechanic.html

@@ -381,6 +381,8 @@ def _build():
 
     recs = [a for a, _ in agents]
     by_profile = {r["profile"]: r["code"] for r in recs}
+    # Cards the dashboard creates are signed "nexora" on behalf of the orchestrator.
+    by_profile["nexora"] = by_profile.get("default", "nexora")
     tzinfo = _tz(now)
 
     hourly = {"you": [0] * 24, "agent": [0] * 24, "failed": [0] * 24}

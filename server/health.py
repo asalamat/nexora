@@ -190,7 +190,9 @@ def _agent_of(pid, owned):
     except OSError:
         return None
     argv = [a.decode("utf-8", "replace") for a in argv if a]
-    if not any(os.path.basename(a) in ("hermes", "main.py") and ("hermes" in a) or a.endswith("hermes_cli/main.py") for a in argv[:4]):
+    # The launcher is `python -I -c <long script naming ~/.hermes/hermes-agent> args...`, so the
+    # script text is what identifies it; the MCP death supervisor shares that path but is not an agent.
+    if not any(("hermes-agent" in a and "mcp_death_supervisor" not in a) or os.path.basename(a) == "hermes" for a in argv[:5]):
         return None
     profile = "default"
     if "-p" in argv:
