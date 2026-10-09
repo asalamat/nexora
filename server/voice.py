@@ -271,17 +271,28 @@ def register(route, ApiError):
         if not body:
             raise ApiError(400, "No audio was received")
         c = _conf()
-        # Speech OUT is what was built. In mode 1 the browser listens by itself and
-        # never calls this; modes 2 and 3 need ElevenLabs. An empty string would read as a broken microphone.
-        if c["mode"] not in (2, 3) or not _key():
-            raise ApiError(501, "Speech to text needs an ElevenLabs key and voice mode 2 or 3. In mode 1 the browser listens by itself.")
         ctype = (req.headers.get("Content-Type") or "audio/webm").split(";")[0]
-        data, mp = _multipart({"model_id": "scribe_v1"}, "clip." + ctype.split("/")[-1], body, ctype)
+        # Modes 2 and 3 use ElevenLabs when a key is saved and fall back to the local
+        # engine if it fails; mode 1 never leaves the machine.
+        if c["mode"] in (2, 3) and _key():
+            try:
+                data, mp = _multipart({"model_id": "scribe_v1"}, "clip." + ctype.split("/")[-1], body, ctype)
+                _, _, out = _http(EL + "/speech-to-text", data, {"xi-api-key": _key(), "Content-Type": mp}, timeout=60, method="POST")
+                return {"text": json.loads(out).get("text", ""), "engine": "elevenlabs"}
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
         try:
-            _, _, out = _http(EL + "/speech-to-text", data, {"xi-api-key": _key(), "Content-Type": mp}, timeout=60, method="POST")
-            return {"text": json.loads(out).get("text", "")}
-        except (urllib.error.URLError, OSError, ValueError) as e:
-            raise ApiError(502, "ElevenLabs could not transcribe that clip: %s" % getattr(e, "reason", e))
+            _, _, out = _http(LOCAL + "/transcribe", body, {"Content-Type": ctype}, timeout=90, method="POST")
+            return {"text": json.loads(out).get("text", ""), "engine": "local"}
+        except urllib.error.HTTPError as e:
+            msg = ""
+            try:
+                msg = json.loads(e.read()).get("error", "")
+            except ValueError:
+                pass
+            raise ApiError(502, "The local speech recogniser could not read that clip. %s" % msg)
+        except (urllib.error.URLError, OSError):
+            raise ApiError(503, "The local voice service is not running. Start it with: systemctl --user start nexora-voice.service")
 
     @route("GET", "/api/greeting")
     def greeting(req, query, body):

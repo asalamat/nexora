@@ -64,6 +64,7 @@ table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;
 .msg{max-width:78%;padding:9px 13px;border-radius:12px;background:var(--panel2);border:1px solid var(--line);white-space:pre-wrap}
 .msg.you{align-self:flex-end;background:var(--accent);color:#17120e;border-color:var(--accent)}
 .msg.agent{align-self:flex-start;white-space:normal}.msg small{display:block;color:var(--mute);margin-top:4px;font-size:11px}.msg.you small{color:#4a3320}
+.btn.rec{border-color:var(--bad);color:var(--bad);animation:b 1s infinite}
 .dots::after{content:"…";animation:b 1s infinite}@keyframes b{50%{opacity:.2}}
 .list button{display:flex;gap:10px;align-items:center;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:7px;cursor:pointer}
 .list button:hover,.list button[aria-pressed=true]{background:var(--panel2);border-color:var(--line)}
@@ -240,9 +241,12 @@ page('chat', 'Chat', root => {
   const list = h('div', { class: 'list col card' }), msgs = h('div', { class: 'msgs', 'aria-live': 'polite' }), box = h('textarea', { rows: 3, placeholder: 'Message… (Ctrl+Enter to send)', 'aria-label': 'Message' }),
     chips = h('div', { class: 'chips' }), fileIn = h('input', { type: 'file', multiple: true, hidden: true }), title = h('h2');
   const sendBtn = h('button', { class: 'btn pri', onclick: send }, 'Send');
+  const auto = h('input', { type: 'checkbox', checked: localStorage.getItem('nx.autosend') === '1', onchange: e => localStorage.setItem('nx.autosend', e.target.checked ? '1' : '0') });
+  const micBtn = h('button', { class: 'btn', onclick: () => micToggle(micBtn, text => { box.value = (box.value + ' ' + text).trim(); box.focus(); if (auto.checked) send(); }) }, '🎤 Speak');
   root.append(h('div', { class: 'chat' }, list, h('div', { class: 'card col', style: 'min-height:0' },
     h('div', { class: 'row' }, title, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/chat/forget', { agent: cur }); lastKey = ''; await history(); }, 'Started a new conversation') }, 'New conversation')),
-    msgs, chips, box, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Attach'), fileIn, h('div', { class: 'sp' }), sendBtn))));
+    msgs, chips, box, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Attach'), fileIn, micBtn, h('label', { style: 'margin:0;display:flex;gap:5px;align-items:center' }, auto, 'send when I stop'), h('div', { class: 'sp' }), sendBtn))));
+  cleanups.push(() => { Mic.rec && Mic.rec.state === 'recording' && Mic.rec.stop(); });
   box.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
   fileIn.addEventListener('change', async () => {
     for (const f of fileIn.files) files.push({ name: f.name, type: f.type, data: await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); }) });
@@ -292,6 +296,31 @@ page('chat', 'Chat', root => {
   }
   poll(async () => { if (!S.agents.length) await loadAgents(); if (!cur || !agentBy(cur)) cur = (S.agents[0] || {}).code; drawList(); if (!sending) await history(); }, 3500);
 });
+
+
+/* ---------- listening: record in the browser, transcribe on this machine ---------- */
+const Mic = { rec: null };
+async function micToggle(btn, onText) {
+  if (Mic.rec) { Mic.rec.stop(); return; }
+  if (!navigator.mediaDevices || !window.MediaRecorder) return fail(new Error('This browser cannot record audio.'));
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { return fail(new Error('The microphone is blocked. Allow it from the address bar and try again.')); }
+  const rec = new MediaRecorder(stream), chunks = [], idle = btn.textContent;
+  Mic.rec = rec; btn.classList.add('rec'); btn.textContent = 'Stop (listening)';
+  const cap = setTimeout(() => rec.state === 'recording' && rec.stop(), 60000);   // a minute is plenty and keeps clips under the 12 MB limit
+  rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+  rec.onstop = async () => {
+    clearTimeout(cap); stream.getTracks().forEach(t => t.stop()); Mic.rec = null; btn.classList.remove('rec'); btn.textContent = 'Transcribing…'; btn.disabled = true;
+    try {
+      const r = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': rec.mimeType || 'audio/webm' }, body: new Blob(chunks, { type: rec.mimeType }) });
+      const d = await r.json(); if (!d.ok) throw new Error(d.error);
+      if (d.text) onText(d.text, d.engine); else toast('I did not catch anything. Try again a little closer to the microphone.', true);
+    } catch (e) { fail(e); }
+    btn.textContent = idle; btn.disabled = false;
+  };
+  rec.start();
+}
 
 let currentAudio = null;
 async function speak(text, agent) {
@@ -543,6 +572,7 @@ page('voice', 'Voice', root => {
   async function draw() {
     const c = await api('/voice/config'), save = (patch, ok) => e => act(e && e.target, async () => { await api('/voice/config', patch); await draw(); }, ok);
     const key = h('input', { type: 'password', placeholder: 'ElevenLabs key', autocomplete: 'off', 'aria-label': 'ElevenLabs key' }), tt = h('input', { placeholder: 'Type something to hear', style: 'flex:1;min-width:200px', value: 'Hello. This is a test of the crew voice.' }), who = h('select', {}, S.agents.map(a => h('option', { value: a.code }, a.short)));
+    const heard = h('span', { class: 'mono' });
     const speed = h('input', { type: 'range', min: .5, max: 2, step: .1, value: c.speed, 'aria-label': 'Speed', onchange: e => save({ speed: +e.target.value })() });
     body.replaceChildren(
       h('div', { class: 'modes' }, Object.entries(c.modes).map(([k, m]) => h('button', { class: 'mode', 'aria-pressed': String(c.mode === +k), onclick: save({ mode: +k }, 'Mode changed') }, h('strong', {}, k + ' · ' + m.name), h('div', { class: 'mute' }, m.note), h('div', { class: 'chips' }, m.tags.map(t => h('span', { class: 'chip' }, t)))))),
@@ -551,6 +581,8 @@ page('voice', 'Voice', root => {
         h('div', { class: 'row' }, h('label', { style: 'margin:0' }, 'Speed ' + c.speed), speed, h('label', { style: 'margin:0;display:flex;gap:6px' }, h('input', { type: 'checkbox', checked: c.auto_greet, onchange: e => save({ auto_greet: e.target.checked })() }), 'Greet me when I pick an agent'))),
       h('div', { class: 'card col' }, h('h3', {}, 'Who sounds like what'), h('table', {}, h('tbody', {}, S.agents.map(a => h('tr', {}, h('td', {}, a.name), h('td', {}, h('select', { 'aria-label': 'Voice for ' + a.short, onchange: e => save({ cast: { [a.code]: e.target.value } }, 'Voice changed')() }, (c.piper_voices.length ? c.piper_voices : [c.cast[a.code]]).map(v => h('option', { value: v, selected: v === c.cast[a.code] }, v))))))))),
       h('div', { class: 'card col' }, h('h3', {}, 'Try it'), h('div', { class: 'row' }, who, tt, h('button', { class: 'btn pri', onclick: () => speak(tt.value, who.value) }, 'Speak'), h('button', { class: 'btn', onclick: async () => { try { const g = await api('/greeting/text?agent=' + who.value); toast(g.text); } catch (e) { fail(e); } speakGreeting(who.value); } }, 'Greeting'))),
+      h('div', { class: 'card col' }, h('h3', {}, 'Listening'), h('div', { class: 'mute' }, 'Press, speak, press again. In modes 1 the audio is turned into text on this machine and goes nowhere else' + (c.el_key_present ? '; modes 2 and 3 use ElevenLabs and fall back to this machine.' : '.')),
+        h('div', { class: 'row' }, h('button', { class: 'btn', id: 'mictest', onclick: e => micToggle(e.currentTarget, (t, eng) => { heard.textContent = '“' + t + '”  (' + eng + ')'; }) }, '🎤 Test the microphone'), heard)),
       h('div', { class: 'card col' }, h('h3', {}, 'ElevenLabs'), h('div', { class: 'mute' }, c.el_key_present ? 'A key is saved. Studio and Both modes can use it.' : 'Optional. Needed for modes 2 and 3 and for speaking to the crew through the microphone.'),
         h('div', { class: 'row' }, key, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/voice/elevenlabs-key', { key: key.value }); key.value = ''; await draw(); }, 'Key checked and saved') }, 'Save key'))));
   }
