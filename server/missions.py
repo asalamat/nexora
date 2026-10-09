@@ -377,9 +377,22 @@ def _watch(m):
                               (completed or now, summary, doc, s["id"]))
                 _ev(m["id"], "step", "Step %d finished: %s" % (s["idx"] + 1, s["title"]))
             elif status == "blocked" or status == "archived":
-                err = lerr or next((r[2] for r in reversed(runs) if r[2]), None) or "The card was %s." % status
+                # When an agent blocks its own card the reason lives in the card's 'blocked' event and the
+                # run summary, not in last_failure_error, so it was reported as a bare "The card was blocked."
+                why = None
+                ev = c.execute("SELECT payload FROM task_events WHERE task_id=? AND kind='blocked' ORDER BY id DESC LIMIT 1",
+                               (s["card"],)).fetchone()
+                if ev and ev[0]:
+                    try:
+                        why = json.loads(ev[0]).get("reason")
+                    except ValueError:
+                        why = None
+                why = why or next((r[0] for r in reversed(runs) if r[1] == "blocked" and r[0]), None)
+                err = lerr or why or next((r[2] for r in reversed(runs) if r[2]), None) or "The card was %s." % status
+                if status == "blocked" and why:
+                    err = "The agent stopped and blocked this step: " + why
                 store.execute("UPDATE mission_steps SET status='failed', completed_at=?, error=? WHERE id=?",
-                              (now, err[:400], s["id"]))
+                              (now, err[:600], s["id"]))
                 _ev(m["id"], "step", "Step %d failed: %s" % (s["idx"] + 1, err[:200]))
             elif (status == "running" or started) and s["status"] != "running":
                 store.execute("UPDATE mission_steps SET status='running', started_at=? WHERE id=?",
