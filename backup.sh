@@ -47,8 +47,24 @@ for P in "$HERMES" "$HERMES"/profiles/*/; do
     [ -f "$P/$F" ] && cp -p "$P/$F" "$DEST/hermes/$NAME/$F"
   done
   SL=(); [ -n "$PREV" ] && [ -d "$PREV/hermes/$NAME/skills" ] && SL=(--link-dest="$PREV/hermes/$NAME/skills")
+  # Long-term fact memory (the holographic store). Opened read-only and copied with sqlite's own backup,
+  # because it is live and a plain copy can catch it mid write. Session databases stay excluded.
+  if [ -f "$P/memory_store.db" ]; then
+    python3 - "$P/memory_store.db" "$DEST/hermes/$NAME/memory_store.db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()
+PY
+  fi
+  SL=(); [ -n "$PREV" ] && [ -d "$PREV/hermes/$NAME/skills" ] && SL=(--link-dest="$PREV/hermes/$NAME/skills")
   [ -d "$P/skills" ] && rsync -a "${SL[@]}" "$P/skills/" "$DEST/hermes/$NAME/skills/"
 done
+
+# The notes the agents keep in the Obsidian vault (mission journal, anything they wrote).
+VAULT="${NEXORA_VAULT:-$HOME/ObsidianVault/Hermes}"
+if [ -d "$VAULT" ]; then
+  VL=(); [ -n "$PREV" ] && [ -d "$PREV/vault" ] && VL=(--link-dest="$PREV/vault")
+  rsync -a "${VL[@]}" "$VAULT/" "$DEST/vault/"
+fi
 
 cp "$NX/restore-template.sh" "$DEST/restore.sh" 2>/dev/null || true
 chmod +x "$DEST/restore.sh" 2>/dev/null || true

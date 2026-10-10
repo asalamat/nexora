@@ -1,5 +1,6 @@
 """Missions: an objective, planned into steps, run as cards on the Hermes board."""
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -323,6 +324,7 @@ def _stop(m, status, why):
     _set(m["id"], status=status, completed_at=time.time(), error=why if status == "stopped" else None)
     _ev(m["id"], status, why)
     store.audit("operator", "mission." + status, {"id": m["id"], "why": why})
+    journal(m["id"])
 
 
 def _finish(m, steps):
@@ -337,6 +339,7 @@ def _finish(m, steps):
                       "In review" if final == "review" else "Delivered")
     _ev(m["id"], final, "All steps are finished. The report is %s." %
         ("ready for your review" if final == "review" else "delivered"))
+    journal(m["id"])
 
 
 def _tick():
@@ -347,6 +350,39 @@ def _tick():
             except Exception:
                 import traceback
                 traceback.print_exc()
+
+
+VAULT = Path(os.environ.get("NEXORA_VAULT") or Path.home() / "ObsidianVault" / "Hermes")
+
+
+def journal(mid):
+    """A durable note per mission in the Obsidian vault the agents already read through their obsidian
+    tool. Chat sessions and a 2 KB memory file cannot answer "what was NX-1008?" a week later; a note can.
+    Rewritten on every finish, so it never goes stale. Never raises: a missing vault must not break a mission."""
+    try:
+        m = _mission(mid)
+        if not m or not VAULT.parent.exists():
+            return
+        steps = _steps(mid)
+        d = VAULT / "NEXORA" / "Missions"
+        d.mkdir(parents=True, exist_ok=True)
+        names = {a["code"]: a["short"] for a in _agents()}
+        fmt = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t)) if t else ""
+        lines = ["---", "mission: %s" % mid, "status: %s" % m["status"], "created: %s" % fmt(m["created_at"]),
+                 "finished: %s" % fmt(m["completed_at"]), "team: %s" % ", ".join(names.get(c, c) for c in json.loads(m["team"] or "[]")),
+                 "tags: [nexora, mission]", "---", "", "# %s: %s" % (mid, m["name"] or m["objective"][:60]), "",
+                 "**Objective:** %s" % m["objective"], "", "## Steps", ""]
+        for s in steps:
+            lines.append("- %d. %s [%s] %s%s" % (s["idx"] + 1, names.get(s["agent"], s["agent"]), s["status"], s["title"],
+                         (" (" + s["error"][:200] + ")") if s["error"] else ""))
+        if m["error"]:
+            lines += ["", "**Error:** %s" % m["error"]]
+        if m["result"]:
+            lines += ["", "## Report", "", m["result"]]
+        (d / ("%s.md" % mid)).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception:
+        import traceback
+        traceback.print_exc()
 
 
 def _watch(m):
@@ -568,6 +604,7 @@ def register(route, ApiError):
                 _set(mid, status="delivered", delivered_at=time.time())
                 docs.file_mission(mid, "YOU", m["name"] or mid, m["result"] or "", "Delivered")
                 _ev(mid, "delivered", "Accepted and delivered.")
+                journal(mid)
                 store.audit("operator", "mission.accept", {"id": mid})
             elif act == "send_back":
                 need("review")
