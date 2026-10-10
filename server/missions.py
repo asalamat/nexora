@@ -13,8 +13,11 @@ import roster
 import store
 
 LIMITS = {"time": [15, 30, 60, 120, 240, 480], "steps": [2, 3, 4, 5, 6, 8]}
-LENGTHS = {"short": "about 150 to 250 words", "medium": "about 400 to 600 words",
-           "long": "about 900 to 1300 words"}
+# "About N words" was read as a hard limit: a worker re-counted and re-trimmed its own draft until it ran out
+# of output tokens and crashed (NX-1006, "Still 610 - need 10 more words trimmed"). The brief now says the
+# number is a rough target and forbids counting.
+LENGTHS = {"short": "roughly 150 to 250 words", "medium": "roughly 400 to 600 words",
+           "long": "roughly 900 to 1300 words"}
 ACTIONS = ("approve", "accept", "send_back", "replan", "stop", "cancel", "clear")
 ID_RE = re.compile(r"^NX-[0-9]{4,6}$")
 OPEN_CARD = ("triage", "todo", "ready", "running", "scheduled", "review")
@@ -208,8 +211,9 @@ def _brief(m, s, steps, agent):
     share = _depth_share(steps, m["time_limit_min"])
     return (
         'You are working in the NEXORA mission "%s" (%s).\n\nMission objective: %s\n\nYour step (%d of %d): %s\n\n'
-        "Write your work as deliverable.md in this card's workspace, %s long. Close your reply with one paragraph "
-        "that ends with the path of that file.\n\nTime: the whole mission has %d minutes, counted from approval. "
+        "Write your work as deliverable.md in this card's workspace, %s long. That length is a rough target, not a limit: "
+        "do NOT count words and do NOT trim or rewrite the draft to hit a number. Write it once, save it, and stop. "
+        "Close your reply with one paragraph that ends with the path of that file.\n\nTime: the whole mission has %d minutes, counted from approval. "
         "Your step's share is about %d minutes.\n\nIf earlier steps handed you results, they are in your context."
         % (m["name"] or m["objective"][:60], m["id"], m["objective"], s["idx"] + 1, len(steps), s["title"],
            LENGTHS.get(m["length"], LENGTHS["medium"]), m["time_limit_min"], share))
