@@ -316,7 +316,8 @@ def _report(m, steps):
         elif s["doc"]:
             out += [_clean(s["doc"]).strip(), ""]
         else:
-            out += ["This step wrote nothing.", ""]
+            said = _clean((s["summary"] or "").strip())
+            out += ["This step wrote nothing." + (" The agent said: " + said if said else ""), ""]
     return "\n".join(out).strip() + "\n"
 
 
@@ -333,7 +334,15 @@ def _finish(m, steps):
     # A step whose card has finished by now: look once more for its document
     # before the report is composed.
     report = _report(m, steps)
-    final = "review" if m["review"] else "delivered"
+    # A card can be marked done by an agent that merely REFUSED the job ("completed by refusing...", NX-1008):
+    # it looked like a success and nothing was delivered. A mission where no step wrote a document is never
+    # delivered on its own: it goes to review with a plain warning on top.
+    produced = [s for s in steps if s["status"] == "done" and s["doc"]]
+    if not produced:
+        report = ("# Nothing was produced\n\nNo step of this mission wrote a deliverable. Read each step below to see what the agent said, "
+                  "then reword the objective and press Run again.\n\n") + report
+        _ev(m["id"], "warning", "No step produced a deliverable, so this is held for your review instead of being delivered.")
+    final = "review" if (m["review"] or not produced) else "delivered"
     _set(m["id"], status=final, result=report, completed_at=now, delivered_at=now if final == "delivered" else None)
     first = next((a for a in _agents() if a["profile"] == "default"), None)
     docs.file_mission(m["id"], (first or {"code": "YOU"})["code"], m["name"] or m["objective"][:60], report,
