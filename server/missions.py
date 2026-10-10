@@ -12,6 +12,7 @@ import docs
 import hermesctl
 import roster
 import store
+import vault
 
 LIMITS = {"time": [15, 30, 60, 120, 240, 480], "steps": [2, 3, 4, 5, 6, 8]}
 # "About N words" was read as a hard limit: a worker re-counted and re-trimmed its own draft until it ran out
@@ -237,7 +238,7 @@ def _create_card(m, s, steps, parent_cards, note=None):
             "--created-by", "nexora", "--max-runtime", "%dm" % m["time_limit_min"], "--json", "--body-file", "-"]
     for p in parent_cards:
         args += ["--parent", p]
-    body = _brief(m, s, steps, ag) + ("\n\nOwner's note for this revision: %s" % note if note else "")
+    body = vault.customer_context(m["objective"] + " " + s["title"]) + _brief(m, s, steps, ag) + ("\n\nOwner's note for this revision: %s" % note if note else "")
     rc, out, err = hermesctl.run(args, input=body)
     cid = _card_id(out)
     if rc != 0 or not cid:

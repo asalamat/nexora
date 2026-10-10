@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 import roster
 import store
+import vault
 
 SOURCE = "nexora"  # the literal tag history is filtered on; any other string returns nothing, silently
 MAX_TEXT = 6000
@@ -90,7 +91,7 @@ def _cmd(profile, conv, image=None):
 def run_turn(profile, conv, text, image=None):
     """One turn is one hermes subprocess, run to completion. Returns (reply, ms).
     One turn at a time per agent; different agents run in parallel."""
-    text = text[:MAX_TEXT]
+    text = text[:MAX_TEXT + 10000]  # the message is already capped; this leaves room for vault notes in front of it
     cmd = _cmd(profile, conv, image)
     with _lock(profile):
         t0 = time.time()
@@ -174,7 +175,7 @@ def register(route, ApiError):
         if not isinstance(text, str) or (not text.strip() and not body.get("files")):
             raise ApiError(400, "text is required")
         kept, dropped, image = _save_files(body.get("files"), ApiError)
-        prompt = text[:MAX_TEXT]
+        prompt = vault.customer_context(text) + text[:MAX_TEXT]
         extra = [k for k in kept if k["_path"] != image]
         if extra:
             prompt += "\n\nAttached files (open them with your file tools):\n" + "\n".join(
