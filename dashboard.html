@@ -336,15 +336,15 @@ page('missions', 'Missions', root => {
   const listEl = h('div', { class: 'col' }), dlg = h('dialog'), openIds = new Set();
   let limits = { time: [60], steps: [4] };
   root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Missions'), h('p', { class: 'sub' }, 'Give the crew an objective. They plan it, you approve it, they run it.')), h('div', { class: 'sp' }),
-    h('button', { class: 'btn pri', onclick: openLaunch }, 'New mission')), listEl, dlg);
+    h('button', { class: 'btn pri', onclick: () => openLaunch() }, 'New mission')), listEl, dlg);
   const run = async (m, action, note) => { await api('/missions/action', { id: m.id, action, note }); await refresh(); };
   function card(m) {
-    const btns = [], B = (l, a, cls, note) => btns.push(h('button', { class: 'btn ' + (cls || ''), onclick: e => act(e.target, async () => {
+    const btns = [], again = () => btns.push(h('button', { class: 'btn', title: 'Start a new mission with these details', onclick: () => openLaunch(m) }, 'Run again')), B = (l, a, cls, note) => btns.push(h('button', { class: 'btn ' + (cls || ''), onclick: e => act(e.target, async () => {
       let n = ''; if (note) { n = prompt(note); if (n === null) return; } if (a === 'cancel' && !confirm('Cancel ' + m.id + '?')) return; await run(m, a, n); }) }, l));
     ({ awaiting_approval: () => { B('Approve and run', 'approve', 'pri'); B('Replan', 'replan'); B('Cancel', 'cancel', 'bad'); },
        planning: () => B('Cancel', 'cancel', 'bad'), running: () => B('Stop', 'stop', 'bad'),
        review: () => { B('Accept', 'accept', 'pri'); B('Send back', 'send_back', '', 'What should change?'); B('Replan', 'replan'); },
-       stopped: () => { B('Replan', 'replan'); B('Clear', 'clear'); }, cancelled: () => B('Clear', 'clear'), delivered: () => B('Clear', 'clear') }[m.status] || (() => {}))();
+       stopped: () => { B('Replan', 'replan'); again(); B('Clear', 'clear'); }, cancelled: () => { again(); B('Clear', 'clear'); }, delivered: () => { again(); B('Clear', 'clear'); } }[m.status] || (() => {}))();
     const d = h('details', { open: openIds.has(m.id) ? true : null, ontoggle: e => e.target.open ? openIds.add(m.id) : openIds.delete(m.id) }, h('summary', {}, 'Steps and events'),
       h('ul', { class: 'steps' }, m.steps.map(s => h('li', {}, pill(s.status), h('span', { class: 'chip' }, s.agent), s.title))),
       h('div', { class: 'mute' }, m.events.slice(0, 12).map(e => h('div', {}, fmtT(e.ts) + ' · ' + e.text))));
@@ -354,12 +354,13 @@ page('missions', 'Missions', root => {
       m.result ? h('div', {}, h('button', { class: 'btn', onclick: () => showResult(m) }, 'Read the report')) : null, h('div', { class: 'row' }, btns));
   }
   function showResult(m) { dlg.replaceChildren(h('div', { style: 'max-height:70vh;overflow:auto' }, md(m.result)), h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close'))); dlg.showModal(); }
-  function openLaunch() {
-    const name = h('input', { placeholder: 'Short name' }), obj = h('textarea', { rows: 4, placeholder: 'What should the crew achieve?' });
+  function openLaunch(pre) {
+    pre = pre && pre.id ? pre : null;   // a finished mission to copy, or nothing
+    const name = h('input', { placeholder: 'Short name', value: pre ? pre.name : '' }), obj = h('textarea', { rows: 4, placeholder: 'What should the crew achieve?', value: pre ? pre.objective : '' });
     const sel = (opts, def) => h('select', {}, opts.map(o => h('option', { value: o, selected: o === def }, o)));
-    const time = sel(limits.time, 60), steps = sel(limits.steps, 4), len = sel(['short', 'medium', 'long'], 'medium'), review = h('input', { type: 'checkbox', checked: true });
-    const auto = h('input', { type: 'checkbox', checked: true }), picks = S.agents.map(a => [a, h('input', { type: 'checkbox' })]);
-    dlg.replaceChildren(h('h2', {}, 'New mission'), h('label', {}, 'Name'), name, h('label', {}, 'Objective'), obj,
+    const time = sel(limits.time, pre ? pre.time_limit_min : 60), steps = sel(limits.steps, pre ? pre.max_steps : 4), len = sel(['short', 'medium', 'long'], pre ? 'short' : 'medium'), review = h('input', { type: 'checkbox', checked: pre ? pre.review : true });
+    const auto = h('input', { type: 'checkbox', checked: true }), picks = S.agents.map(a => [a, h('input', { type: 'checkbox', checked: !!pre && pre.team.includes(a.code) })]);
+    dlg.replaceChildren(h('h2', {}, pre ? 'Run ' + pre.id + ' again' : 'New mission'), pre ? h('p', { class: 'mute' }, 'Length is set to short; a smaller job is less likely to stall a small model. The team is chosen again by the planner unless you tick names.') : null, h('label', {}, 'Name'), name, h('label', {}, 'Objective'), obj,
       h('div', { class: 'row' }, auto, h('span', {}, 'Let the Executor choose the team')),
       h('div', { class: 'chips' }, picks.map(([a, c]) => h('label', { style: 'display:inline-flex;gap:4px;margin:0' }, c, a.short))),
       h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Time limit (min)'), time), h('div', {}, h('label', {}, 'Max steps'), steps), h('div', {}, h('label', {}, 'Length'), len)),
