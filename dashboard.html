@@ -122,10 +122,10 @@ function sv(tag, attrs, ...kids) {
   kids.forEach(k => e.append(k)); return e;
 }
 function inline(text) {
-  const f = document.createDocumentFragment(), re = /(\*\*[^*]+\*\*|`[^`]+`)/g; let last = 0, m;
+  const f = document.createDocumentFragment(), re = /(\*\*[^*]+\*\*|`[^`]+`|https:\/\/[^\s<>)\]]+)/g; let last = 0, m;
   while ((m = re.exec(text))) {
     if (m.index > last) f.append(text.slice(last, m.index));
-    f.append(m[0][0] === '*' ? h('strong', {}, m[0].slice(2, -2)) : h('code', {}, m[0].slice(1, -1)));
+    f.append(m[0][0] === '*' ? h('strong', {}, m[0].slice(2, -2)) : m[0][0] === '`' ? h('code', {}, m[0].slice(1, -1)) : h('a', { href: m[0], target: '_blank', rel: 'noopener noreferrer' }, m[0]));
     last = m.index + m[0].length;
   }
   if (last < text.length) f.append(text.slice(last)); return f;
@@ -136,7 +136,8 @@ function md(text) {   // a small safe markdown subset: headings, lists, fences, 
   while (i < lines.length) {
     const l = lines[i]; let m;
     if (/^```/.test(l)) { flush(); const code = []; i++; while (i < lines.length && !/^```/.test(lines[i])) code.push(lines[i++]); root.append(h('pre', {}, h('code', {}, code.join('\n')))); i++; continue; }
-    if ((m = l.match(/^(#{1,4})\s+(.*)$/))) { flush(); root.append(h('h' + Math.min(m[1].length + 1, 5), {}, inline(m[2]))); }
+    if ((m = l.match(/^!\[([^\]]*)\]\((\/api\/docs\/image\?id=[^)\s]+)\)\s*$/))) { flush(); root.append(h('img', { src: m[2], alt: m[1], style: 'max-width:100%;border-radius:8px;border:1px solid var(--line)' })); }
+    else if ((m = l.match(/^(#{1,4})\s+(.*)$/))) { flush(); root.append(h('h' + Math.min(m[1].length + 1, 5), {}, inline(m[2]))); }
     else if ((m = l.match(/^\s*([-*]|\d+\.)\s+(.*)$/))) {
       const ord = /\d/.test(m[1]);
       if (para.length) { root.append(h('p', {}, inline(para.join(' ')))); para = []; }
@@ -408,7 +409,7 @@ page('docs', 'Docs', root => {
     if (isNew) return edit({ id: null, title: '', text: '', status: 'Saved' });
     const d = (await api('/docs/read?id=' + encodeURIComponent(id))).doc;
     view.replaceChildren(h('div', { class: 'row' }, h('h2', {}, d.title), h('div', { class: 'sp' }), pill(d.status === 'Delivered' ? 'delivered' : 'pending', d.status),
-      h('button', { class: 'btn', onclick: () => edit(d) }, 'Edit'), h('a', { class: 'btn', href: '/api/docs/download?id=' + encodeURIComponent(id) }, 'Download'),
+      h('button', { class: 'btn', onclick: () => edit(d) }, 'Edit'), h('a', { class: 'btn', href: '/api/docs/download?id=' + encodeURIComponent(id) }, 'Download'), ...((d.text.match(/\/api\/docs\/image\?id=[^)\s]+/) || []).slice(0, 1).map(u => h('a', { class: 'btn', href: u + '&download=1' }, 'Download image'))),
       h('button', { class: 'btn bad', onclick: e => confirm('Delete this document? A copy is kept.') && act(e.target, async () => { await api('/docs/delete', { id }); sel = null; view.replaceChildren(empty('Deleted.')); await load(); }, 'Deleted') }, 'Delete')),
       h('div', { class: 'mute' }, d.agent + ' · updated ' + fmtT(d.updated)), md(d.text));
   }

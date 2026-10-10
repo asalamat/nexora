@@ -1,7 +1,11 @@
 """The library: markdown documents with a small front matter block."""
+import ipaddress
 import re
 import shutil
+import socket
 import time
+import urllib.request
+from urllib.parse import urlsplit
 from datetime import datetime
 from pathlib import Path
 
@@ -122,6 +126,50 @@ def file_mission(mission_id, agent, title, text, status):
     return existing
 
 
+IMG_EXT = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+IMG_HOSTS = (".canva.com",)      # where a design export may be downloaded from
+MAX_IMG = 15 * 1024 * 1024
+
+
+def _sniff(data):
+    """The image type comes from the first bytes, never from a file name or a header."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _fetch_image(url, ApiError):
+    """Download an image the crew produced. https only, an allow-listed host, never a private address:
+    this route fetches a URL on a caller's behalf, so it must not be a way to reach the local network."""
+    u = urlsplit(url or "")
+    host = (u.hostname or "").lower()
+    if u.scheme != "https" or not host or not any(host == h[1:] or host.endswith(h) for h in IMG_HOSTS):
+        raise ApiError(400, "Only https links on canva.com can be downloaded into Docs")
+    try:
+        for fam, _, _, _, addr in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP):
+            ip = ipaddress.ip_address(addr[0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                raise ApiError(400, "That address is not allowed")
+    except socket.gaierror:
+        raise ApiError(502, "Could not look up %s" % host)
+    req = urllib.request.Request(url, headers={"User-Agent": "NEXORA"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read(MAX_IMG + 1)
+    except Exception as e:
+        raise ApiError(502, "The download failed: %s" % getattr(e, "reason", e))
+    if len(data) > MAX_IMG:
+        raise ApiError(400, "The image is over the 15 MB limit")
+    ext = _sniff(data)
+    if not ext:
+        raise ApiError(400, "That link is not a png, jpg or webp image")
+    return data, ext
+
+
 def register(route, ApiError):
     from server import Raw
 
@@ -202,3 +250,45 @@ def register(route, ApiError):
         p = _write_new(agent, title, text, "From chat")
         store.audit(agent, "docs.from_chat", {"id": str(p.relative_to(DOCS))})
         return {"doc": _entry(p, full=True)}
+
+    @route("POST", "/api/docs/import-image")
+    def import_image(req, query, body):
+        agent = body.get("agent") or "YOU"
+        if not isinstance(agent, str) or not CODE_RE.match(agent):
+            raise ApiError(400, "agent must be an agent code")
+        title = (body.get("title") or "").strip()[:200]
+        if not title:
+            raise ApiError(400, "title is required")
+        data, ext = _fetch_image(body.get("url"), ApiError)
+        d = DOCS / agent / "images"
+        d.mkdir(parents=True, exist_ok=True)
+        stem = "%s_%s" % (datetime.now().strftime("%Y-%m-%d"), _slug(title))
+        img, n = d / (stem + "." + ext), 2
+        while img.exists():
+            img = d / ("%s-%d.%s" % (stem, n, ext))
+            n += 1
+        img.write_bytes(data)
+        rel = str(img.relative_to(DOCS))
+        text = "![%s](/api/docs/image?id=%s)\n" % (re.sub(r"[\[\]()]", "", title), rel)
+        if body.get("link"):
+            text += "\nDesign: %s\n" % str(body["link"])[:300]
+        if body.get("note"):
+            text += "\n%s\n" % str(body["note"])[:2000]
+        p = _write_new(agent, title, text, body.get("status") if body.get("status") in STATUSES else "Saved")
+        store.audit(agent, "docs.import_image", {"doc": str(p.relative_to(DOCS)), "image": rel, "bytes": len(data)})
+        return {"doc": _entry(p, full=True), "image": rel, "bytes": len(data)}
+
+    @route("GET", "/api/docs/image")
+    def doc_image(req, query, body):
+        rel = query.get("id", "")
+        ext = rel.rsplit(".", 1)[-1].lower() if "." in rel else ""
+        if ".." in rel.split("/") or ext not in IMG_EXT:
+            raise ApiError(400, "Invalid image id")
+        base = DOCS.resolve()
+        p = (base / rel).resolve()
+        if base not in p.parents or not p.is_file():
+            raise ApiError(404, "Image not found")
+        hdr = {"X-Content-Type-Options": "nosniff", "Cache-Control": "max-age=86400"}
+        if query.get("download") == "1":
+            hdr["Content-Disposition"] = 'attachment; filename="%s"' % re.sub(r"[^A-Za-z0-9._-]", "_", p.name)
+        return Raw(p.read_bytes(), IMG_EXT[ext], hdr)
