@@ -119,7 +119,7 @@ def _fence_strip(t):
     return t[a:b + 1] if a != -1 and b > a else t
 
 
-def _parse_plan(reply, allowed, max_steps):
+def _parse_plan(reply, allowed, max_steps, stay_in_team=False):
     """Returns (steps, problem). Parsed defensively: a plan that names a
     seat that does not exist, or has too many steps, is rejected whole."""
     try:
@@ -139,6 +139,10 @@ def _parse_plan(reply, allowed, max_steps):
         if not isinstance(it, dict) or not isinstance(it.get("title"), str) or not it["title"].strip():
             return None, "step %d had no title" % (i + 1)
         code = by_key.get(str(it.get("agent", "")).strip().lower())
+        if not code and stay_in_team and allowed:
+            # The operator picked the team. A model that names someone else gets its step given to a picked
+            # agent, not the whole plan thrown away.
+            code = allowed[0]["code"]
         if not code:
             return None, "step %d named an agent that is not on the crew: %r" % (i + 1, it.get("agent"))
         needs = [n for n in (it.get("needs") or []) if isinstance(n, int) and 0 <= n < i]
@@ -164,8 +168,10 @@ def _plan(mid):
             % (m["max_steps"], roster_txt, m["name"] or "", m["objective"]))
         steps, problem = None, None
         try:
-            reply, _ = chat.ask(orch["code"], prompt, suffix="-mission")
-            steps, problem = _parse_plan(reply, allowed, m["max_steps"])
+            # A conversation per plan: one shared planning conversation carried earlier refusals forward, and the model
+            # then refused every later plan "regardless of how the task is framed".
+            reply, _ = chat.ask(orch["code"], prompt, suffix="-mission-" + mid.lower())
+            steps, problem = _parse_plan(reply, allowed, m["max_steps"], stay_in_team=bool(team) and not m["auto_team"])
         except RuntimeError as e:
             problem = "the planner could not be reached (%s)" % e
         with _mlock:
@@ -174,13 +180,17 @@ def _plan(mid):
                 return  # replanned or cancelled while this ran
             if steps is None:
                 _ev(mid, "plan", "The plan could not be used (%s), so one step was made for %s with the objective as its title."
-                    % (problem, orch["short"]))
-                steps = [{"agent": orch["code"], "title": m["objective"][:200], "needs": []}]
+                    % (problem, next((a for a in allowed if not m["auto_team"] and a["code"] in team), orch)["short"]))
+                # The seat the operator picked, if they picked one: falling back to the Executor ignored their choice.
+                pick = next((a for a in allowed if not m["auto_team"] and a["code"] in team), orch)
+                steps = [{"agent": pick["code"], "title": m["objective"][:200], "needs": []}]
             for i, s in enumerate(steps):
                 store.execute("INSERT INTO mission_steps(mission_id,idx,agent,title,needs) VALUES(?,?,?,?,?)",
                               (mid, i, s["agent"], s["title"], json.dumps(s["needs"])))
+            # An operator-picked team stays as picked, so a replan starts from their choice and not from
+            # whatever a fallback plan happened to use.
             _set(mid, status="awaiting_approval", planned_at=time.time(),
-                 team=json.dumps(sorted({s["agent"] for s in steps})))
+                 **({"team": json.dumps(sorted({s["agent"] for s in steps}))} if m["auto_team"] else {}))
             _ev(mid, "planned", "Planned %d step%s. Waiting for your approval; nothing has started."
                 % (len(steps), "" if len(steps) == 1 else "s"))
     except Exception as e:  # a planning thread must never die silently
