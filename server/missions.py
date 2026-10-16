@@ -119,6 +119,9 @@ def _fence_strip(t):
     return t[a:b + 1] if a != -1 and b > a else t
 
 
+DESIGN_RE = re.compile(r"\b(image|images|picture|design|logo|poster|graphic|banner|flyer|infographic|thumbnail|instagram post|canva)\b", re.I)
+
+
 def _parse_plan(reply, allowed, max_steps, stay_in_team=False):
     """Returns (steps, problem). Parsed defensively: a plan that names a
     seat that does not exist, or has too many steps, is rejected whole."""
@@ -158,14 +161,25 @@ def _plan(mid):
         pool = [a for a in agents if a["present"] and can_answer(a["profile"])]
         allowed = [a for a in pool if a["code"] in team] if (team and not m["auto_team"]) else pool
         orch = next((a for a in agents if a["profile"] == "default"), agents[0])
+        design = bool(DESIGN_RE.search(m["objective"] + " " + (m["name"] or "")))
+        if design and m["auto_team"]:
+            # An image or design request goes to the designer (who has Canva) and the writer, never to research or the executor.
+            narrowed = [a for a in allowed if a["profile"] in ("brand-designer", "writer")]
+            if any(a["profile"] == "brand-designer" for a in narrowed):
+                allowed = narrowed
         if not allowed:
             allowed = [orch]
         roster_txt = "\n".join("- %s (%s): %s" % (a["code"], a["short"], a["role"] or "general work") for a in allowed)
         prompt = (
             "Plan this mission as a JSON list of at most %d steps. Reply with the JSON list only, no prose.\n"
             "Each step is {\"agent\": <code>, \"title\": <one sentence>, \"needs\": [<zero based indexes of earlier "
-            "steps this one waits on>]}.\nUse only these agents:\n%s\n\nMission: %s\nObjective: %s"
-            % (m["max_steps"], roster_txt, m["name"] or "", m["objective"]))
+            "steps this one waits on>]}.\nUse only these agents:\n%s\n\n"
+            "Rules: use the fewest steps and agents that finish the job. Do not add a research step unless the objective asks for facts. "
+            "Never make a step about approval, sign-off or publishing: the owner approves after the mission. "
+            "Every step produces a finished piece of work, not a plan for one.%s\n\nMission: %s\nObjective: %s"
+            % (m["max_steps"], roster_txt,
+               (" The objective asks for an image or design: the designer's step must say 'create the design in Canva and give its link', "
+                "not 'write a brief'." if design else ""), m["name"] or "", m["objective"]))
         steps, problem = None, None
         try:
             # A conversation per plan: one shared planning conversation carried earlier refusals forward, and the model

@@ -610,6 +610,32 @@ page('settings', 'Settings', root => {
         h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/settings', { settings: { display_name: dn.value, timezone: tz.value, voice_engine: eng.value } }); await draw(); header(); }, 'Saved') }, 'Save'),
           h('button', { class: 'btn', onclick: () => up.click() }, 'Your picture'), up, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/avatars/set', { owner: 'operator', reset: true }); await draw(); }) }, 'Remove picture'))),
       h('div', { class: 'card col' }, h('h3', {}, 'Palette (saved on this device)'), h('div', { class: 'row' }, THEMES.map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(document.documentElement.dataset.theme === k), style: document.documentElement.dataset.theme === k ? 'border-color:var(--accent)' : '', onclick: () => { document.documentElement.dataset.theme = k; localStorage.setItem('nx.theme', k); draw(); } }, l)))));
+    const box = h('div', { class: 'card col' }); body.append(box); cloud(box).catch(fail);
+  }
+  async function cloud(box) {
+    const d = await api('/cloud');
+    const KIND = { local: 'Local (free, on this computer)', anthropic: 'Claude (Anthropic)', openai: 'OpenAI', other: 'Other (set up in Hermes)' };
+    const provRows = d.providers.map(p => {
+      const key = h('input', { type: 'password', placeholder: 'Paste API key', autocomplete: 'off', 'aria-label': p.label + ' API key', style: 'flex:1;min-width:180px' });
+      return h('div', { class: 'row' }, h('b', { style: 'min-width:150px' }, p.label), pill(p.connected ? 'ok' : 'stopped', p.connected ? 'connected' : 'not connected'),
+        p.connected ? h('span', { class: 'mute' }, p.models.length + ' models') : key,
+        p.connected
+          ? h('button', { class: 'btn', onclick: e => confirm('Remove the ' + p.label + ' key? Agents using it go back to the local model.') && act(e.target, async () => { await api('/cloud/remove', { provider: p.id }); await draw(); }, 'Key removed') }, 'Remove key')
+          : h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/cloud/key', { provider: p.id, key: key.value }); key.value = ''; await draw(); }, 'Connected') }, 'Connect'));
+    });
+    const ok = h('input', { type: 'checkbox', id: 'cloudok' });
+    const rows = d.agents.map(a => {
+      const kind = h('select', { 'aria-label': 'Where ' + a.short + ' runs' }, Object.keys(KIND).filter(k => k === 'local' || k === a.kind || (d.providers.find(p => p.id === k) || {}).connected).map(k => h('option', { value: k, selected: k === a.kind }, KIND[k])));
+      const model = h('select', { 'aria-label': 'Model for ' + a.short });
+      const fill = () => { const list = (d.providers.find(p => p.id === kind.value) || {}).models || []; model.replaceChildren(...(kind.value === 'local' || kind.value === 'other' ? [h('option', { value: '' }, kind.value === 'other' ? a.model : 'keep ' + (a.model || 'current'))] : list.map(m => h('option', { value: m, selected: m === a.model }, m)))); model.disabled = kind.value === 'local' || kind.value === 'other'; };
+      kind.onchange = fill; fill();
+      return h('div', { class: 'row' }, h('b', { style: 'min-width:150px' }, a.short), kind, model,
+        h('button', { class: 'btn', onclick: e => { if (kind.value === a.kind) return toast('Already set'); if (kind.value !== 'local' && !ok.checked) return fail(new Error('Tick the box about paid use first')); return act(e.target, async () => { await api('/cloud/assign', { agent: a.code, kind: kind.value, model: model.value || undefined, confirm: ok.checked }); await draw(); }, a.short + ' updated'); } }, 'Apply'));
+    });
+    box.replaceChildren(h('h3', {}, 'Cloud models (Claude and OpenAI)'),
+      h('div', { class: 'mute' }, 'Every agent runs on the local model unless you change it here. Cloud models are billed by the provider for each use (an API key from the provider\'s console, not a chat subscription), and whatever the agent reads, including customer notes and email, is sent to them. You can also add providers yourself with `hermes model`; they show here as Other.'),
+      ...provRows, h('h3', { style: 'margin-top:12px' }, 'Where each agent runs'), ...rows,
+      h('label', { class: 'row', style: 'gap:8px' }, ok, 'I understand cloud models cost money and send what the agent reads to the provider.'));
   }
   draw().catch(fail);
 });
