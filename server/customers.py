@@ -67,7 +67,7 @@ def _digits(s):
 
 
 def _domains(c):
-    return [d.strip().lower().lstrip("@") for d in re.split(r"[,\s]+", c.get("domains") or "") if d.strip()]
+    return [d.strip().lower().rsplit("@", 1)[-1] for d in re.split(r"[,\s]+", c.get("domains") or "") if d.strip()]
 
 
 # -- matching a message to customers ---------------------------------------
@@ -381,25 +381,41 @@ def register(route, ApiError):
 
 
 # -- read-only command line, for agents that run outside a NEXORA chat ---------
-def _cli(argv):
-    """python3 customers.py lookup <name, email, phone or domain...> | list
-    Opens the database read-only, so an agent can check a customer but can never change one."""
+def open_readonly():
+    """Point this module at the database read-only. False when there is no customer table yet."""
     import sqlite3
     try:
         ro = sqlite3.connect("file:%s?mode=ro" % store.DB_PATH, uri=True, timeout=10)
+        ro.row_factory = sqlite3.Row
         ro.execute("SELECT 1 FROM customers LIMIT 1")
     except sqlite3.Error:
-        print("No customers on file yet." if argv[:1] == ["list"] else "No customer on file matches that. Do not guess: the sender is unverified.")
-        return 0
-    ro.row_factory = sqlite3.Row
+        return False
     store.con = lambda: ro  # every query in this module goes through store.con()
     store._applied.add("customers")  # the tables already exist; never try to create them here
+    return True
+
+
+NO_MATCH = "No customer on file matches that. Do not guess: the sender is unverified."
+
+
+def lookup_text(q):
+    return (open_readonly() and context(q)) or NO_MATCH
+
+
+def list_text():
+    if not open_readonly():
+        return "No customers on file yet."
+    rows = store.query("SELECT code, name, kind, status FROM customers WHERE status != 'archived' ORDER BY name")
+    return "\n".join("%s | %s | %s | %s" % (r["code"], r["name"], r["kind"], r["status"]) for r in rows) or "No customers on file yet."
+
+
+def _cli(argv):
+    """python3 customers.py lookup <name, email, phone or domain...> | list
+    Read-only, so an agent can check a customer but can never change one."""
     if argv[:1] == ["list"]:
-        rows = store.query("SELECT code, name, kind, status FROM customers WHERE status != 'archived' ORDER BY name")
-        print("\n".join("%s | %s | %s | %s" % (r["code"], r["name"], r["kind"], r["status"]) for r in rows) or "No customers on file.")
+        print(list_text())
     elif argv[:1] == ["lookup"] and len(argv) > 1:
-        out = context(" ".join(argv[1:]))
-        print(out or "No customer on file matches that. Do not guess: the sender is unverified.")
+        print(lookup_text(" ".join(argv[1:])))
     else:
         print("usage: customers.py lookup <name, email, phone or domain> | customers.py list")
         return 2
