@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS tickets(
   status TEXT NOT NULL DEFAULT 'open', requester TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL DEFAULT '',
   opened_at REAL NOT NULL, closed_at REAL);
 CREATE INDEX IF NOT EXISTS tickets_cust ON tickets(customer_id, status);
+CREATE TABLE IF NOT EXISTS plans(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, detail TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS assets(
   id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
   kind TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '');
@@ -55,6 +57,32 @@ CREATE INDEX IF NOT EXISTS assets_cust ON assets(customer_id);
 
 def _db():
     store.ensure(_SCHEMA, "customers")
+
+
+# Seeded once, then the operator's to edit. Response targets are for a first reply; the support agent promises update times, never fix times.
+DEFAULT_PLANS = (
+    ("Essential", "Mon-Fri 9-5. First response: P1 1h, P2 4h, P3 1 business day, P4 3 business days. Email and Telegram."),
+    ("Standard", "Mon-Fri 8-8. First response: P1 30 min, P2 2h, P3 8h, P4 1 business day. Email, Telegram and phone."),
+    ("Premium 24x7", "Always on. First response: P1 15 min, P2 1h, P3 4h, P4 1 business day. On-call human for P1 and security incidents."),
+    ("Pay as you go", "No SLA. Best effort in business hours, billed per ticket."),
+    ("Content retainer", "Monthly content work (posts, replies, reports). Every post approved by Ali before it goes out."),
+)
+
+
+def _seed_plans():
+    if store.one("SELECT 1 AS x FROM settings WHERE key='customer_plans_seeded'"):
+        return
+    for name, detail in DEFAULT_PLANS:
+        store.execute("INSERT OR IGNORE INTO plans(name,detail) VALUES(?,?)", (name, detail))
+    store.save_settings({"customer_plans_seeded": "1"})
+
+
+def _plan_detail(name):
+    try:
+        r = store.one("SELECT detail FROM plans WHERE name=?", (name,))
+    except Exception:
+        return ""  # a database from before plans existed
+    return r["detail"] if r else ""
 
 
 def ticket_ref(t):
@@ -105,6 +133,8 @@ def _block(c):
     unk = lambda v: v or "UNKNOWN"
     out = ["--- Customer record: %s (code %s) ---" % (c["name"], c["code"]),
            "Type: %s | Status: %s | Plan/SLA: %s | Timezone: %s" % (c["kind"], c["status"], unk(c["plan"]), unk(c["timezone"]))]
+    if c["plan"] and _plan_detail(c["plan"]):
+        out.append("Plan terms: " + _plan_detail(c["plan"]))
     if c["domains"]:
         out.append("Email domains: " + c["domains"])
     if c["notes"]:
@@ -158,6 +188,7 @@ def _s(v, n=500):
 def register(route, ApiError):
     from server import Raw
     _db()
+    _seed_plans()
 
     def cust(cid):
         try:
@@ -186,6 +217,35 @@ def register(route, ApiError):
         rows = [r for r in rows if (not st and r["status"] != "archived" or r["status"] == st)
                 and (not q or q in (r["name"] + " " + r["code"] + " " + r["domains"]).lower())]
         return {"customers": rows}
+
+    @route("GET", "/api/customers/plans")
+    def plans(req, query, body):
+        return {"plans": store.query("SELECT * FROM plans ORDER BY id")}
+
+    @route("POST", "/api/customers/plans/save")
+    def plan_save(req, query, body):
+        name, detail = _s(body.get("name"), 60), _s(body.get("detail"), 500)
+        if not name:
+            raise ApiError(400, "name is required")
+        if store.one("SELECT 1 AS x FROM plans WHERE name=? AND id IS NOT ?", (name, body.get("id"))):
+            raise ApiError(409, "A plan called %s already exists" % name)
+        if body.get("id"):
+            old = store.one("SELECT name FROM plans WHERE id=?", (body["id"],))
+            if not old:
+                raise ApiError(404, "No such plan")
+            store.execute("UPDATE plans SET name=?, detail=? WHERE id=?", (name, detail, body["id"]))
+            if old["name"] != name:  # customers keep the plan by name, so a rename carries them along
+                store.execute("UPDATE customers SET plan=? WHERE plan=?", (name, old["name"]))
+        else:
+            store.execute("INSERT INTO plans(name,detail) VALUES(?,?)", (name, detail))
+        store.audit("operator", "customers.plan", {"name": name})
+        return {}
+
+    @route("POST", "/api/customers/plans/delete")
+    def plan_delete(req, query, body):
+        store.execute("DELETE FROM plans WHERE id=?", (body.get("id"),))  # customers keep the name they had
+        store.audit("operator", "customers.plan.delete", {"id": body.get("id")})
+        return {}
 
     @route("GET", "/api/customers/get")
     def get(req, query, body):

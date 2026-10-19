@@ -433,11 +433,11 @@ page('customers', 'Customers', root => {
     const f = csvIn.files[0]; csvIn.value = ''; if (!f) return;
     await act(null, async () => { const r = await api('/customers/import', { csv: await f.text() }); await load(); toast(r.customers_created + ' customers and ' + r.contacts_added + ' contacts added' + (r.skipped.length ? '; skipped: ' + r.skipped.join(', ') : ''), !!r.skipped.length); }); } });
   root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Customers'), h('p', { class: 'sub' }, 'Who they are and who may speak for them. Mention a customer in Chat and the agent is handed their record.')), h('div', { class: 'sp' }),
-    h('button', { class: 'btn', onclick: () => csvIn.click() }, 'Import CSV'), csvIn, h('a', { class: 'btn', href: '/api/customers/export' }, 'Export CSV'), h('button', { class: 'btn pri', onclick: () => editCustomer({}) }, 'New customer')),
+    h('button', { class: 'btn', onclick: () => managePlans().catch(fail) }, 'Plans'), h('button', { class: 'btn', onclick: () => csvIn.click() }, 'Import CSV'), csvIn, h('a', { class: 'btn', href: '/api/customers/export' }, 'Export CSV'), h('button', { class: 'btn pri', onclick: () => editCustomer({}) }, 'New customer')),
     h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, filter, listEl), view), dlg);
 
   // One dialog for every form: fields are [key, label, kind, options].
-  function form(title, fields, init, onSave) {
+  function form(title, fields, init, onSave, after) {
     const els = fields.map(([k, label, kind, opts]) => {
       const v = init[k] == null ? (kind === 'check' ? false : '') : init[k];
       const el = kind === 'select' ? h('select', { 'aria-label': label }, opts.map(o => h('option', { selected: o === v }, o)))
@@ -449,13 +449,28 @@ page('customers', 'Customers', root => {
     dlg.replaceChildren(h('h2', {}, title), ...els.map(e => e[3]), h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
       h('button', { class: 'btn pri', onclick: e => act(e.target, async () => {
         const out = {}; els.forEach(([k, kind, el]) => out[k] = kind === 'check' ? el.checked : el.value);
-        await onSave(out); dlg.close(); }) }, 'Save')));
+        await onSave(out); dlg.close(); if (after) await after(); }) }, 'Save')));
     dlg.showModal();
   }
   const KINDS = ['business', 'it_client'], STAT = ['active', 'prospect', 'paused', 'archived'];
-  const editCustomer = c => form(c.id ? 'Edit customer' : 'New customer', [['name', 'Name'], ['code', 'Short code (blank to generate)'], ['kind', 'Type (it_client has tickets and assets)', 'select', KINDS], ['status', 'Status', 'select', STAT],
-    ['domains', 'Email domains (comma separated)'], ['plan', 'Plan / SLA'], ['timezone', 'Time zone'], ['notes', 'Notes', 'textarea']], c,
-    async v => { const r = await api('/customers/save', { ...v, id: c.id }); sel = r.customer.id; await load(); await open(sel); });
+  const editCustomer = c => editCustomerForm(c).catch(fail);
+  const editCustomerForm = async c => {
+    const plans = (await api('/customers/plans')).plans.map(p => p.name), cur = c.plan || '';
+    form(c.id ? 'Edit customer' : 'New customer', [['name', 'Name'], ['code', 'Short code (blank to generate)'], ['kind', 'Type (it_client has tickets and assets)', 'select', KINDS], ['status', 'Status', 'select', STAT],
+      ['domains', 'Email domains (comma separated)'], ['plan', 'Plan / SLA', 'select', ['', ...plans, ...(cur && !plans.includes(cur) ? [cur] : [])]], ['timezone', 'Time zone'], ['notes', 'Notes', 'textarea']], c,
+      async v => { const r = await api('/customers/save', { ...v, id: c.id }); sel = r.customer.id; await load(); await open(sel); });
+  };
+  async function managePlans() {
+    const plans = (await api('/customers/plans')).plans;
+    const edit = p => form(p.id ? 'Edit plan' : 'New plan', [['name', 'Name'], ['detail', 'What it covers: hours and first-response targets', 'textarea']], p,
+      async v => { await api('/customers/plans/save', { ...v, id: p.id }); await load(); if (sel) await open(sel); }, managePlans);
+    dlg.replaceChildren(h('h2', {}, 'Plans'), h('p', { class: 'mute' }, 'The Plan dropdown on a customer. The agent sees these terms in the customer record. Renaming a plan updates its customers.'),
+      plans.length ? h('table', {}, h('tbody', {}, plans.map(p => h('tr', {}, h('td', {}, h('strong', {}, p.name), h('div', { class: 'mute' }, p.detail)),
+        h('td', { class: 'row' }, h('button', { class: 'btn', onclick: () => edit(p) }, 'Edit'),
+          h('button', { class: 'btn bad', onclick: e => confirm('Delete the plan ' + p.name + '? Customers on it keep the name.') && act(e.target, async () => { await api('/customers/plans/delete', { id: p.id }); await managePlans(); }) }, 'Delete')))))) : h('div', { class: 'mute' }, 'No plans.'),
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn pri', onclick: () => edit({}) }, 'New plan'), h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close')));
+    if (!dlg.open) dlg.showModal();
+  }
 
   function drawList() {
     listEl.replaceChildren(...(list.length ? list.map(c => h('button', { 'aria-pressed': String(c.id === sel), onclick: () => open(c.id) },
