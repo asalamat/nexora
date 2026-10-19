@@ -423,6 +423,78 @@ page('docs', 'Docs', root => {
   poll(load, 15000);
 });
 
+/* ---- customers: the database the support agent reads ---- */
+page('customers', 'Customers', root => {
+  let list = [], sel = null, q = '', st = '';
+  const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' }), dlg = h('dialog');
+  const search = h('input', { type: 'search', placeholder: 'Search customers', 'aria-label': 'Search customers', oninput: () => { q = search.value; load(); } });
+  const filter = h('select', { 'aria-label': 'Status', onchange: () => { st = filter.value; load(); } }, [['', 'Not archived'], ['active', 'Active'], ['prospect', 'Prospects'], ['paused', 'Paused'], ['archived', 'Archived']].map(([v, l]) => h('option', { value: v }, l)));
+  const csvIn = h('input', { type: 'file', accept: '.csv,text/csv', hidden: true, onchange: async () => {
+    const f = csvIn.files[0]; csvIn.value = ''; if (!f) return;
+    await act(null, async () => { const r = await api('/customers/import', { csv: await f.text() }); await load(); toast(r.customers_created + ' customers and ' + r.contacts_added + ' contacts added' + (r.skipped.length ? '; skipped: ' + r.skipped.join(', ') : ''), !!r.skipped.length); }); } });
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Customers'), h('p', { class: 'sub' }, 'Who they are and who may speak for them. Mention a customer in Chat and the agent is handed their record.')), h('div', { class: 'sp' }),
+    h('button', { class: 'btn', onclick: () => csvIn.click() }, 'Import CSV'), csvIn, h('a', { class: 'btn', href: '/api/customers/export' }, 'Export CSV'), h('button', { class: 'btn pri', onclick: () => editCustomer({}) }, 'New customer')),
+    h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, filter, listEl), view), dlg);
+
+  // One dialog for every form: fields are [key, label, kind, options].
+  function form(title, fields, init, onSave) {
+    const els = fields.map(([k, label, kind, opts]) => {
+      const v = init[k] == null ? (kind === 'check' ? false : '') : init[k];
+      const el = kind === 'select' ? h('select', { 'aria-label': label }, opts.map(o => h('option', { selected: o === v }, o)))
+        : kind === 'textarea' ? h('textarea', { rows: 4, value: v, 'aria-label': label })
+        : kind === 'check' ? h('input', { type: 'checkbox', checked: !!v, 'aria-label': label })
+        : h('input', { value: v, 'aria-label': label });
+      return [k, kind, el, kind === 'check' ? h('label', { class: 'row' }, el, label) : h('div', { class: 'col' }, h('label', {}, label), el)];
+    });
+    dlg.replaceChildren(h('h2', {}, title), ...els.map(e => e[3]), h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+      h('button', { class: 'btn pri', onclick: e => act(e.target, async () => {
+        const out = {}; els.forEach(([k, kind, el]) => out[k] = kind === 'check' ? el.checked : el.value);
+        await onSave(out); dlg.close(); }) }, 'Save')));
+    dlg.showModal();
+  }
+  const KINDS = ['business', 'it_client'], STAT = ['active', 'prospect', 'paused', 'archived'];
+  const editCustomer = c => form(c.id ? 'Edit customer' : 'New customer', [['name', 'Name'], ['code', 'Short code (blank to generate)'], ['kind', 'Type (it_client has tickets and assets)', 'select', KINDS], ['status', 'Status', 'select', STAT],
+    ['domains', 'Email domains (comma separated)'], ['plan', 'Plan / SLA'], ['timezone', 'Time zone'], ['notes', 'Notes', 'textarea']], c,
+    async v => { const r = await api('/customers/save', { ...v, id: c.id }); sel = r.customer.id; await load(); await open(sel); });
+
+  function drawList() {
+    listEl.replaceChildren(...(list.length ? list.map(c => h('button', { 'aria-pressed': String(c.id === sel), onclick: () => open(c.id) },
+      h('span', {}, h('strong', {}, c.name), h('div', { class: 'mute', style: 'font-size:12px' }, c.code + ' · ' + c.kind + ' · ' + c.contacts + ' contacts' + (c.open_tickets ? ' · ' + c.open_tickets + ' open' : ''))))) : [h('div', { class: 'mute' }, 'No customers yet.')]));
+  }
+  async function load() { list = (await api('/customers?q=' + encodeURIComponent(q) + '&status=' + st)).customers; drawList(); }
+
+  const section = (title, add, body) => h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h3', {}, title), h('div', { class: 'sp' }), add), body);
+  const rm = (path, body, ok) => e => confirm('Delete this?') && act(e.target, async () => { await api(path, body); await open(body.customer_id); }, ok);
+  async function open(id) {
+    sel = id; drawList();
+    const d = await api('/customers/get?id=' + id), c = d.customer, it = c.kind === 'it_client', cid = c.id, refresh = () => open(cid);
+    const addBtn = (label, fn) => h('button', { class: 'btn', onclick: fn }, label);
+    const contactForm = p => form(p.id ? 'Edit contact' : 'New contact', [['name', 'Name'], ['role', 'Role'], ['email', 'Email'], ['phone', 'Phone'], ['callback_phone', 'Callback number (the one to ring to verify them)'],
+      ['channel', 'Prefers', 'select', ['email', 'phone', 'telegram', 'chat', 'meeting', 'other']], ['is_authorizer', 'Authorizer: can approve access and changes', 'check'], ['notes', 'Notes', 'textarea']], p,
+      async v => { await api('/customers/contact/save', { ...v, id: p.id, customer_id: cid }); await refresh(); });
+    const ticketForm = t => form(t.id ? 'Edit ticket' : 'New ticket', [['title', 'Title'], ['category', 'Category'], ['priority', 'Priority', 'select', ['P1', 'P2', 'P3', 'P4']], ['status', 'Status', 'select', ['open', 'waiting', 'resolved', 'closed']],
+      ['requester', 'Requester'], ['summary', 'Summary', 'textarea']], t, async v => { await api('/customers/ticket/save', { ...v, id: t.id, customer_id: cid }); await refresh(); });
+    const assetForm = a => form(a.id ? 'Edit asset' : 'New asset', [['kind', 'Kind (server, tenant, domain, account...)'], ['name', 'Name'], ['detail', 'Detail (never a password)']], a,
+      async v => { await api('/customers/asset/save', { ...v, id: a.id, customer_id: cid }); await refresh(); });
+    const noteForm = () => form('Log an interaction', [['channel', 'Channel', 'select', ['email', 'phone', 'telegram', 'chat', 'meeting', 'other']], ['summary', 'What happened', 'textarea']], { channel: 'phone' },
+      async v => { await api('/customers/interaction/add', { ...v, customer_id: cid }); await refresh(); });
+    const tbl = (heads, rows) => rows.length ? h('table', {}, h('thead', {}, h('tr', {}, heads.map(x => h('th', {}, x)))), h('tbody', {}, rows)) : h('div', { class: 'mute' }, 'Nothing yet.');
+    view.replaceChildren(
+      h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h2', {}, c.name), pill(c.status === 'active' ? 'ok' : 'pending', c.status), h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => editCustomer(c) }, 'Edit'),
+        h('button', { class: 'btn bad', onclick: e => confirm('Delete ' + c.name + ' and everything filed under them? This cannot be undone.') && act(e.target, async () => { await api('/customers/delete', { id: cid }); sel = null; view.replaceChildren(empty('Deleted.')); await load(); }, 'Deleted') }, 'Delete')),
+        h('div', { class: 'mute' }, [c.code, c.kind, c.plan && 'Plan: ' + c.plan, c.timezone, c.domains && '@' + c.domains.replace(/[,\s]+/g, ' @')].filter(Boolean).join(' · ')), c.notes ? md(c.notes) : null),
+      section('Contacts', addBtn('Add contact', () => contactForm({})), tbl(['Name', 'Role', 'Email', 'Phone', 'Callback', ''], d.contacts.map(p => h('tr', {}, h('td', {}, p.name, p.is_authorizer ? ' ' : '', p.is_authorizer ? pill('ok', 'authorizer') : null), h('td', {}, p.role), h('td', {}, p.email), h('td', {}, p.phone), h('td', {}, p.callback_phone),
+        h('td', { class: 'row' }, h('button', { class: 'btn', onclick: () => contactForm(p) }, 'Edit'), h('button', { class: 'btn bad', onclick: rm('/customers/contact/delete', { id: p.id, customer_id: cid }, 'Deleted') }, 'Delete')))))),
+      it ? section('Tickets', addBtn('New ticket', () => ticketForm({})), tbl(['Ref', 'Title', 'Priority', 'Status', 'Requester', ''], d.tickets.map(t => h('tr', {}, h('td', {}, t.ref), h('td', {}, t.title), h('td', {}, t.priority), h('td', {}, pill(t.status === 'open' ? 'needs' : t.status === 'waiting' ? 'pending' : 'ok', t.status)), h('td', {}, t.requester),
+        h('td', {}, h('button', { class: 'btn', onclick: () => ticketForm(t) }, 'Edit')))))) : null,
+      it ? section('Assets', addBtn('Add asset', () => assetForm({})), tbl(['Kind', 'Name', 'Detail', ''], d.assets.map(a => h('tr', {}, h('td', {}, a.kind), h('td', {}, a.name), h('td', {}, a.detail),
+        h('td', { class: 'row' }, h('button', { class: 'btn', onclick: () => assetForm(a) }, 'Edit'), h('button', { class: 'btn bad', onclick: rm('/customers/asset/delete', { id: a.id, customer_id: cid }, 'Deleted') }, 'Delete')))))) : null,
+      section('History', addBtn('Log interaction', noteForm), d.interactions.length ? h('div', { class: 'col' }, d.interactions.map(i => h('div', {}, h('span', { class: 'mute' }, fmtT(i.at) + ' · ' + i.channel + ' · ' + i.actor + ' — '), i.summary))) : h('div', { class: 'mute' }, 'Nothing yet.')));
+  }
+  view.append(empty('Pick a customer, or add one.'));
+  poll(load, 20000);
+});
+
 /* ---- schedule ---- */
 page('schedule', 'Schedule', root => {
   const st = h('div', { class: 'pill' }), body = h('div', {});

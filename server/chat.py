@@ -175,7 +175,7 @@ def register(route, ApiError):
         if not isinstance(text, str) or (not text.strip() and not body.get("files")):
             raise ApiError(400, "text is required")
         kept, dropped, image = _save_files(body.get("files"), ApiError)
-        prompt = vault.customer_context(text) + text[:MAX_TEXT]
+        prompt = vault.customer_context(text, ag["code"]) + text[:MAX_TEXT]
         extra = [k for k in kept if k["_path"] != image]
         if extra:
             prompt += "\n\nAttached files (open them with your file tools):\n" + "\n".join(

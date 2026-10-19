@@ -14,7 +14,15 @@ MAX_NOTES = 3
 MAX_CHARS = 3000
 
 
-def customer_context(text):
+def customer_context(text, log_as=None):
+    """What the crew knows about the customers a message mentions, or an empty string: the structured
+    records from the customer database first, then the free-form vault notes. log_as is an agent code;
+    when given, the mention is noted in each customer's history."""
+    import customers
+    return customers.context(text, log_as) + _notes(text)
+
+
+def _notes(text):
     """A block of the customer notes whose name appears in text, or an empty string."""
     try:
         files = sorted(p for p in CUSTOMERS.glob("*.md") if not p.name.startswith("_"))
