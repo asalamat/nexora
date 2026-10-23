@@ -25,6 +25,7 @@ MAIN = "main"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 RESERVED = {"main", "companies", "default", "profiles", "data", "hermes", "vault"}
 COOKIE = "nexora_company"
+MESSAGING = re.compile(rb"^\s*(?:export\s+)?(?:TELEGRAM|DISCORD|SLACK|WHATSAPP|WEIXIN|WECOM|FEISHU|DINGTALK|YUANBAO|SIGNAL|MATRIX|MATTERMOST|EMAIL|SMTP|IMAP|SMS|TWILIO)_", re.I)
 
 _cur = contextvars.ContextVar("nexora_company", default=MAIN)
 _lock = threading.RLock()
@@ -220,6 +221,10 @@ def create(name, slug=None, copy_login_from=None, soul=None):
                 if sp.is_file():
                     dp = hermes / f
                     txt = sp.read_bytes()
+                    if f == ".env":
+                        # Model keys only. A messaging identity (the Telegram bot token, an email login) belongs to
+                        # one company: copied, two gateways fight over one bot and the new company would speak as the old.
+                        txt = b"\n".join(l for l in txt.split(b"\n") if not MESSAGING.match(l)) + b"\n"
                     if f == "config.yaml":
                         # The obsidian tool is a path in the config: left alone, the new company's agents
                         # would read and write the source company's notes.

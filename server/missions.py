@@ -208,6 +208,17 @@ def _plan(mid):
                  **({"team": json.dumps(sorted({s["agent"] for s in steps}))} if m["auto_team"] else {}))
             _ev(mid, "planned", "Planned %d step%s. Waiting for your approval; nothing has started."
                 % (len(steps), "" if len(steps) == 1 else "s"))
+            if store.settings().get("auto_approve_missions") == "1":
+                # The operator switched this company to start planned missions on its own. Only the start is
+                # automatic: the review at the end, and a lawyer's sign-off on anything outbound, are not.
+                class _NoApi(Exception):
+                    def __init__(self, status, message):
+                        super().__init__(message)
+                with _mlock:
+                    cur = _mission(mid)
+                    if cur and cur["status"] == "awaiting_approval":
+                        _ev(mid, "auto_approved", "This company starts planned missions automatically.")
+                        _approve(cur, _NoApi)
     except Exception as e:  # a planning thread must never die silently
         import traceback
         traceback.print_exc()

@@ -94,7 +94,7 @@ def execute(sql, args=()):
 # -- settings ---------------------------------------------------------------
 def _defaults():
     return {"display_name": "", "operator_name": getpass.getuser(),
-            "timezone": "UTC", "voice_engine": "local"}
+            "timezone": "UTC", "voice_engine": "local", "auto_approve_missions": "0"}
 
 
 def settings():

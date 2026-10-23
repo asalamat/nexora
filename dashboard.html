@@ -29,6 +29,27 @@ nav a[aria-current=page]{background:var(--panel2);color:var(--text);box-shadow:i
 header{display:flex;align-items:center;gap:14px;padding:10px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
 header .sp{flex:1}
 header #co{max-width:220px;padding:5px 8px}
+/* flow */
+.flow{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start}
+@media(max-width:1100px){.flow{grid-template-columns:1fr}}
+.flowbox{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:6px}
+.flowbox svg{width:100%;height:auto;display:block}
+.flowbox text{fill:var(--text);font-family:var(--font)}
+.flowbox .nm{font-size:12px;font-weight:600}.flowbox .sm{font-size:10px;fill:var(--mute)}
+.nd circle.ring{fill:var(--panel2);stroke:var(--line);stroke-width:2.5}
+.nd.working circle.ring{stroke:var(--accent);animation:pulse 1.4s ease-in-out infinite}
+.nd.waiting circle.ring{stroke:var(--warn)}.nd.done circle.ring{stroke:var(--ok)}.nd.failed circle.ring{stroke:var(--bad)}
+@keyframes pulse{0%,100%{stroke-width:2.5;opacity:1}50%{stroke-width:7;opacity:.55}}
+.ed{fill:none;stroke-width:2;stroke-linecap:round}
+.ed.sent{stroke:var(--warn);stroke-dasharray:6 5}.ed.work{stroke:var(--accent)}.ed.done{stroke:var(--ok);opacity:.55}.ed.fail{stroke:var(--bad)}.ed.old{opacity:.18}
+.ed.work{animation:dash 1s linear infinite;stroke-dasharray:8 6}@keyframes dash{to{stroke-dashoffset:-14}}
+.feed{max-height:560px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.ev{border-left:3px solid var(--line);padding:4px 8px;font-size:13px;background:var(--panel2);border-radius:0 6px 6px 0}
+.ev.sent{border-color:var(--warn)}.ev.work{border-color:var(--accent)}.ev.done{border-color:var(--ok)}.ev.fail{border-color:var(--bad)}
+.ev.fresh{animation:fresh 2.4s ease-out}@keyframes fresh{from{background:var(--accent);color:#111}to{background:var(--panel2)}}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mute);margin:8px 2px 0}
+.legend i{display:inline-block;width:22px;height:0;border-top:3px solid;vertical-align:middle;margin-right:5px}
+
 header .clock{text-align:right;font-variant-numeric:tabular-nums;line-height:1.2}
 header .clock small{display:block;color:var(--mute);font-size:11px}
 main{padding:22px;flex:1;min-width:0}
@@ -383,6 +404,101 @@ page('missions', 'Missions', root => {
 });
 
 /* ---- traffic ---- */
+/* ---- flow: who is talking to whom, live ---- */
+page('flow', 'Flow', root => {
+  const NS = 'http://www.w3.org/2000/svg', W = 1000, H = 600, CX = 500, CY = 320;
+  const sv = (tag, a, ...kids) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a || {})) if (v != null) e.setAttribute(k, v); kids.forEach(k => e.append(k)); return e; };
+  const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Live map of agents handing work to each other' });
+  const feed = h('div', { class: 'feed', 'aria-live': 'polite' }), bar = h('div', { class: 'row' }), sel = h('select', { 'aria-label': 'Mission', onchange: () => { mission = sel.value; seen.clear(); } });
+  let mission = '', seen = new Set(), first = true;
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Flow'), h('p', { class: 'sub' }, 'Requests go out, work happens, replies come back. Updates every 2 seconds.')), h('div', { class: 'sp' }), sel),
+    bar, h('div', { class: 'flow' }, h('div', {}, h('div', { class: 'flowbox' }, svg), h('div', { class: 'legend' },
+      h('span', {}, h('i', { style: 'border-color:var(--warn);border-top-style:dashed' }), 'request sent, not picked up'), h('span', {}, h('i', { style: 'border-color:var(--accent)' }), 'working now'),
+      h('span', {}, h('i', { style: 'border-color:var(--ok)' }), 'reply came back'), h('span', {}, h('i', { style: 'border-color:var(--bad)' }), 'failed or blocked'))),
+      h('div', { class: 'card col' }, h('h3', {}, 'Live timeline'), feed)));
+
+  const short = (t, n) => (t || '').replace(/\s+/g, ' ').slice(0, n) + ((t || '').length > n ? '…' : '');
+  const hhmmss = t => new Date(t * 1000).toLocaleTimeString([], { timeZone: tzOf(), hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  function layout(agents) {
+    const pos = {}, lead = agents.find(a => a.profile === 'default') || agents[0], others = agents.filter(a => a !== lead);
+    pos.YOU = { x: CX, y: 46, label: 'You', code: 'YOU' };
+    if (lead) pos[lead.code] = { x: CX, y: CY, label: lead.short, code: lead.code, a: lead };
+    others.forEach((a, i) => { const t = (-90 + (i + 1) * 360 / (others.length + 1)) * Math.PI / 180; pos[a.code] = { x: CX + 400 * Math.cos(t), y: CY + 235 * Math.sin(t), label: a.short, code: a.code, a }; });
+    return pos;
+  }
+  function state(x) {
+    if (x.failed) return 'fail'; if (x.done_at || (x.reply && x.reply.ended_at)) return 'done'; if (x.claimed_at) return 'work'; return 'sent';
+  }
+  function draw(ex, agents, ms) {
+    const pos = layout(agents), now = Date.now() / 1000, g = [], nodeState = {};
+    const lanes = {};
+    ex.forEach(x => {
+      const A = pos[x.from] || pos.YOU, B = pos[x.to]; if (!B || !A || A === B) return;
+      const st = state(x), recent = now - (x.done_at || x.claimed_at || x.sent_at) < 90, key = x.from + '>' + x.to, n = lanes[key] = (lanes[key] || 0) + 1;
+      const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy) || 1, bend = 28 + 14 * n + len * 0.08;
+      const cx = mx - dy / len * bend, cy = my + dx / len * bend, id = 'p' + x.card.replace(/\W/g, '');
+      const d = 'M' + A.x + ' ' + A.y + ' Q' + cx + ' ' + cy + ' ' + B.x + ' ' + B.y;
+      g.push(sv('path', { id, d, class: 'ed ' + st + (recent || st === 'work' || st === 'sent' ? '' : ' old') }));
+      const dot = (rev, dur, col) => { const c = sv('circle', { r: 5, fill: col }), m = sv('animateMotion', { dur: dur + 's', repeatCount: 'indefinite', keyPoints: rev ? '1;0' : '0;1', keyTimes: '0;1', calcMode: 'linear' }); m.append(sv('mpath', { href: '#' + id })); c.append(m); return c; };
+      if (st === 'sent') g.push(dot(false, 2.4, 'var(--warn)'));
+      if (st === 'work') { g.push(dot(false, 1.8, 'var(--accent)')); g.push(sv('text', { x: cx, y: cy - 6, class: 'sm', 'text-anchor': 'middle' }, document.createTextNode('working ' + fmtDur(now - x.claimed_at)))); }
+      if (st === 'done' && now - (x.done_at || now) < 40) g.push(dot(true, 1.6, 'var(--ok)'));
+      const rank = { sent: 1, done: 2, work: 3, fail: 4 };
+      [[x.to, st === 'work' ? 'working' : st === 'sent' ? 'waiting' : st === 'fail' ? 'failed' : (recent ? 'done' : '')]].forEach(([c, ns]) => { if (ns && (!nodeState[c] || rank[st] >= nodeState[c].r)) nodeState[c] = { s: ns, r: rank[st] }; });
+    });
+    const leadCode = (agents.find(a => a.profile === 'default') || agents[0] || {}).code, L = pos[leadCode];
+    (ms || []).filter(m => ['planning', 'awaiting_approval', 'running', 'review'].includes(m.status) && L).forEach((m, i) => {
+      const A = pos.YOU, id = 'pm' + m.id.replace(/\W/g, ''), off = (i - 0.5 * ((ms.length > 1) ? 1 : 0)) * 36, st = m.status === 'running' ? 'work' : m.status === 'review' ? 'done' : 'sent';
+      g.push(sv('path', { id, d: 'M' + A.x + ' ' + A.y + ' Q' + (CX + off + 60) + ' ' + ((A.y + L.y) / 2) + ' ' + L.x + ' ' + L.y, class: 'ed ' + st }));
+      const c = sv('circle', { r: 5, fill: st === 'work' ? 'var(--accent)' : st === 'done' ? 'var(--ok)' : 'var(--warn)' }), an = sv('animateMotion', { dur: '2s', repeatCount: 'indefinite', keyPoints: st === 'done' ? '1;0' : '0;1', keyTimes: '0;1', calcMode: 'linear' });
+      an.append(sv('mpath', { href: '#' + id })); c.append(an); g.push(c);
+      g.push(sv('text', { x: CX - 14, y: 170 + i * 14, class: 'sm', 'text-anchor': 'end' }, document.createTextNode(m.id + ' ' + ({ planning: 'being planned', awaiting_approval: 'waiting for approval', running: 'in progress', review: 'ready for your review' }[m.status]))));
+    });
+    Object.values(pos).forEach(p => {
+      const ns = (nodeState[p.code] || {}).s || '', a = p.a;
+      const gr = sv('g', { class: 'nd ' + ns, transform: 'translate(' + p.x + ',' + p.y + ')' }, sv('circle', { class: 'ring', r: 26 }));
+      if (a && a.avatar) gr.append(sv('image', { href: a.avatar, x: -20, y: -20, width: 40, height: 40, 'clip-path': 'circle(20px at 20px 20px)' }));
+      else gr.append(sv('text', { class: 'nm', 'text-anchor': 'middle', y: 4 }, document.createTextNode(p.code)));
+      gr.append(sv('text', { class: 'nm', 'text-anchor': 'middle', y: 44 }, document.createTextNode(p.label)));
+      if (ns) gr.append(sv('text', { class: 'sm', 'text-anchor': 'middle', y: 56 }, document.createTextNode(ns)));
+      g.push(gr);
+    });
+    svg.replaceChildren(...g);
+  }
+  function events(ex, names, ms) {
+    const out = [], nm = c => names[c] || c, lead = nm((S.agents.find(a => a.profile === 'default') || {}).code);
+    (ms || []).filter(m => Date.now() / 1000 - m.created_at < 21600).forEach(m => {
+      out.push({ k: m.id + 'o', t: m.created_at, c: 'sent', text: 'You → ' + lead + ': new request ' + m.id + '. ' + short(m.name || m.objective, 80) });
+      if (m.planned_at) out.push({ k: m.id + 'p', t: m.planned_at, c: 'work', text: lead + ' planned ' + m.id + ' and set the order of the steps.' });
+      if (m.started_at) out.push({ k: m.id + 'a', t: m.started_at, c: 'work', text: m.id + ' started: cards are on the board.' });
+      if (['review', 'delivered'].includes(m.status) && m.completed_at) out.push({ k: m.id + 'r', t: m.completed_at, c: 'done', text: lead + ' → You: ' + m.id + ' is finished and ready for your review.' });
+    });
+    ex.forEach(x => {
+      const who = nm(x.from) + ' → ' + nm(x.to);
+      out.push({ k: x.card + 's', t: x.sent_at, c: 'sent', text: who + ': request sent. ' + short(x.title, 90) + (x.waiting_on.length ? ' (waits for ' + x.waiting_on.map(nm).join(', ') + ')' : '') });
+      if (x.claimed_at) out.push({ k: x.card + 'c', t: x.claimed_at, c: 'work', text: nm(x.to) + ' picked it up and started working.' });
+      if (x.failed) out.push({ k: x.card + 'f', t: x.done_at || x.claimed_at || x.sent_at, c: 'fail', text: nm(x.to) + ': failed or blocked. ' + short(x.reply && x.reply.error, 120) });
+      else if (x.done_at || (x.reply && x.reply.ended_at)) out.push({ k: x.card + 'd', t: x.done_at || x.reply.ended_at, c: 'done', text: nm(x.to) + ' → ' + nm(x.from) + ': reply. ' + short(x.reply && x.reply.summary, 140) });
+    });
+    return out.sort((a, b) => b.t - a.t).slice(0, 60);
+  }
+  poll(async () => {
+    await loadAgents();
+    const ms = (await api('/missions')).missions || [];
+    if (!sel.dataset.ready || sel.dataset.n !== String(ms.length)) {
+      sel.replaceChildren(h('option', { value: '' }, 'Everything recent'), ...ms.slice(0, 25).map(m => h('option', { value: m.id, selected: m.id === mission }, m.id + ' · ' + (m.name || m.objective || '').slice(0, 40) + ' · ' + m.status)));
+      sel.value = mission; sel.dataset.ready = '1'; sel.dataset.n = String(ms.length);
+    }
+    bar.replaceChildren(...ms.filter(m => ['planning', 'awaiting_approval', 'running', 'review'].includes(m.status)).map(m => h('span', { class: 'chip' }, m.id + ' ' + m.status)));
+    const d = await api('/traffic?limit=40' + (mission ? '&mission=' + mission : '')), ex = d.exchanges.slice(-40);
+    const names = {}; S.agents.forEach(a => names[a.code] = a.short); names.YOU = 'You';
+    draw(ex, S.agents, ms);
+    const evs = events(ex, names, ms);
+    feed.replaceChildren(...(evs.length ? evs.map(e => h('div', { class: 'ev ' + e.c + (!first && !seen.has(e.k) ? ' fresh' : '') }, h('span', { class: 'mute' }, hhmmss(e.t) + '  '), e.text)) : [h('div', { class: 'mute' }, 'No hand-offs yet. Start a mission and watch it here.')]));
+    evs.forEach(e => seen.add(e.k)); first = false;
+  }, 2000);
+});
+
 page('traffic', 'Traffic', root => {
   const el = h('div', { class: 'col' });
   root.append(h('h1', {}, 'Traffic'), h('p', { class: 'sub' }, 'The hand-offs on the Hermes board: who briefed whom, and what came back.'), el);
@@ -426,6 +542,34 @@ page('docs', 'Docs', root => {
 });
 
 /* ---- customers: the database the support agent reads ---- */
+page('evidence', 'Evidence', root => {
+  let matter = localStorage.getItem('nx.evidence.matter') || '', items = [], matters = [];
+  const dl = h('datalist', { id: 'ev-matters' }), mIn = h('input', { value: matter, list: 'ev-matters', placeholder: 'Matter reference, e.g. SMITH-2026-01', 'aria-label': 'Matter', onchange: () => { matter = mIn.value.trim(); localStorage.setItem('nx.evidence.matter', matter); load(); } });
+  const table = h('div', { class: 'card col' }), note = h('p', { class: 'sub' });
+  const fIn = h('input', { type: 'file', hidden: true }), desc = h('input', { placeholder: 'What it is (neutral description)', 'aria-label': 'Description' }), src = h('input', { placeholder: 'Where it came from (client, witness, court, search...)', 'aria-label': 'Source' });
+  const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(f); });
+  fIn.addEventListener('change', async () => {
+    const f = fIn.files[0]; fIn.value = ''; if (!f) return;
+    if (!matter) return fail(new Error('Enter the matter reference first'));
+    await act(null, async () => { await api('/evidence/add', { matter, name: f.name, description: desc.value, source: src.value, data: await b64(f) }); desc.value = ''; src.value = ''; await load(); }, 'Stored untouched with its fingerprint');
+  });
+  root.append(h('h1', {}, 'Evidence'), h('p', { class: 'sub' }, 'Each item is stored once, exactly as received, read-only, with a fingerprint and a record of who handled it. It is never edited or deleted; it can only be withdrawn, with a reason.'), dl,
+    h('div', { class: 'card col' }, h('label', {}, 'Matter'), mIn, h('label', {}, 'Add an item'), desc, src,
+      h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => fIn.click() }, 'Choose file and store'), fIn,
+        h('button', { class: 'btn', onclick: e => act(e.target, async () => { if (!matter) throw new Error('Enter the matter reference first'); const r = await api('/evidence/verify', { matter }); await load(); toast(r.failed ? r.failed + ' of ' + r.checked + ' FAILED the fingerprint check' : r.checked + ' item(s) match their fingerprints', !!r.failed); }) }, 'Verify fingerprints'))),
+    note, table);
+  async function load() {
+    const d = await api('/evidence' + (matter ? '?matter=' + encodeURIComponent(matter) : '')); items = d.items; matters = d.matters;
+    dl.replaceChildren(...matters.map(m => h('option', { value: m })));
+    note.textContent = matter ? 'Files are kept in ' + d.folder + '/' + matter + ' (the agents read them there, read-only).' : 'Choose or type a matter reference.';
+    table.replaceChildren(h('h3', {}, matter ? 'Held for ' + matter : 'No matter chosen'), ...(items.length ? items.map(i => h('div', { class: 'row' },
+      h('b', { style: 'min-width:70px' }, i.ref), h('div', { style: 'flex:1;min-width:220px' }, h('div', {}, i.name + ' · ' + (i.description || 'no description')), h('div', { class: 'mute' }, 'From ' + i.source + ' · ' + fmtT(i.received_at) + ' · ' + Math.ceil(i.size / 1024) + ' KB · sha256 ' + i.sha256.slice(0, 16) + (i.status !== 'held' ? ' · WITHDRAWN: ' + i.withdrawn_reason : ''))),
+      h('a', { class: 'btn', href: '/api/evidence/file?ref=' + i.ref }, 'Download'),
+      i.status === 'held' ? h('button', { class: 'btn bad', onclick: e => { const r = prompt('Why is ' + i.ref + ' being withdrawn? The file is kept either way.'); r && act(e.target, async () => { await api('/evidence/withdraw', { ref: i.ref, reason: r }); await load(); }); } }, 'Withdraw') : null)) : [h('div', { class: 'mute' }, 'Nothing stored yet.')]));
+  }
+  load().catch(fail);
+});
+
 page('customers', 'Customers', root => {
   let list = [], sel = null, q = '', st = '';
   const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' }), dlg = h('dialog');
@@ -690,6 +834,7 @@ function companyCard() {
   return h('div', { class: 'card col' }, h('h3', {}, 'This company'),
     h('div', { class: 'mute' }, 'Everything you see is this company\'s alone: its agents, their memory and skills, customers, missions, documents and notes. Another company cannot read it.'),
     h('label', {}, 'Name'), nm,
+    h('label', { style: 'display:flex;gap:8px;align-items:center;margin-top:8px' }, h('input', { type: 'checkbox', checked: (S.settings.auto_approve_missions === '1'), onchange: e => act(null, async () => { await api('/settings', { settings: { auto_approve_missions: e.target.checked ? '1' : '0' } }); await loadSettings(); }, e.target.checked ? 'Planned missions now start on their own' : 'Missions wait for your approval again') }), 'Start planned missions without asking me (you still review the result)'),
     h('div', { class: 'mute' }, 'Agent home (SOUL, memory, skills): ' + (c.hermes || '')), h('div', { class: 'mute' }, 'Notes folder: ' + (c.vault || '')),
     h('div', { class: 'row', style: 'margin-top:10px' },
       h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/companies/rename', { slug: c.slug, name: nm.value }); await loadCompanies(); companyPicker(); }, 'Renamed') }, 'Rename'),
@@ -759,7 +904,7 @@ async function switchCompany(slug) {
 async function newCompany() {
   const name = prompt('Name of the new company (it gets its own agents, memory, customers and notes)'); if (!name || !name.trim()) return false;
   const cur = S.companies.find(c => c.slug === S.company);
-  const copy = cur && confirm('Copy the model settings and API keys from "' + cur.name + '" so the new company\'s agents can answer straight away?\n\nOK = copy them (the keys are then stored in both companies).\nCancel = start with none; you add them in Settings.');
+  const copy = cur && confirm('Copy the model settings and API keys from "' + cur.name + '" so the new company\'s agents can answer straight away?\n\nOK = copy them (model keys only; Telegram and email logins are never copied, and the keys are then stored in both companies).\nCancel = start with none; you add them in Settings.');
   const d = await api('/companies', { name: name.trim(), copy_login_from: copy ? cur.slug : '' });
   await switchCompany(d.created); return true;
 }

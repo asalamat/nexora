@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import roster
 import store
 
-KEYS = ("display_name", "operator_name", "timezone", "voice_engine")
-WRITABLE = ("display_name", "timezone", "voice_engine")
+KEYS = ("display_name", "operator_name", "timezone", "voice_engine", "auto_approve_missions")
+WRITABLE = ("display_name", "timezone", "voice_engine", "auto_approve_missions")
 ENGINES = ("local", "studio", "both")
 
 # What the crew calls you lives in their files, not ours. USER.md lines usually
@@ -80,6 +80,10 @@ def register(route, ApiError):
             if changes["voice_engine"] not in ENGINES:
                 raise ApiError(400, "voice_engine must be one of: " + ", ".join(ENGINES))
             clean["voice_engine"] = changes["voice_engine"]
+        if "auto_approve_missions" in changes:
+            if changes["auto_approve_missions"] not in ("0", "1", 0, 1, True, False):
+                raise ApiError(400, "auto_approve_missions must be on or off")
+            clean["auto_approve_missions"] = "1" if changes["auto_approve_missions"] in ("1", 1, True) else "0"
         if clean:
             store.save_settings(clean)
             store.audit("operator", "settings.save", clean)
