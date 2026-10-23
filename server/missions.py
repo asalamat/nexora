@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import chat
+import company
 import docs
 import hermesctl
 import roster
@@ -215,7 +216,7 @@ def _plan(mid):
 
 
 def _start_plan(mid):
-    threading.Thread(target=_plan, args=(mid,), daemon=True, name="plan-" + mid).start()
+    company.spawn(_plan, mid, daemon=True, name="plan-" + mid).start()
 
 
 # -- the board -----------------------------------------------------------------
@@ -386,7 +387,7 @@ def _tick():
                 traceback.print_exc()
 
 
-VAULT = Path(os.environ.get("NEXORA_VAULT") or Path.home() / "ObsidianVault" / "Hermes")
+VAULT = company.LazyPath("vault")
 
 
 def journal(mid):
@@ -499,7 +500,7 @@ def _loop():
     while True:
         time.sleep(POLL_S)
         try:
-            _tick()
+            company.each(_tick)
         except Exception:
             import traceback
             traceback.print_exc()
@@ -558,9 +559,11 @@ def _send_back(m, note, ApiError):
 def register(route, ApiError):
     store.ensure(_SCHEMA, "missions")
     # A plan interrupted by a restart has no thread any more.
-    for m in store.query("SELECT id FROM missions WHERE status='planning'"):
-        if not _steps(m["id"]):
-            _start_plan(m["id"])
+    def _resume():
+        for m in store.query("SELECT id FROM missions WHERE status='planning'"):
+            if not _steps(m["id"]):
+                _start_plan(m["id"])
+    company.each(_resume)
     threading.Thread(target=_loop, daemon=True, name="mission-watch").start()
 
     def _int_in(v, allowed, default, name):

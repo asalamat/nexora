@@ -22,5 +22,25 @@ for D in "$SNAP"/hermes/*/; do
 done
 VAULT="${NEXORA_VAULT:-$HOME/ObsidianVault/Hermes}"
 [ -d "$SNAP/vault" ] && { mkdir -p "$VAULT"; rsync -a "$SNAP/vault/" "$VAULT/"; }
+# The other companies: each one goes back into its own folder under the companies root, never into another's.
+COMPANIES="${NEXORA_COMPANIES:-$HOME/nexora-companies}"
+[ -f "$SNAP/companies.json" ] && [ ! -f "$COMPANIES/companies.json" ] && { mkdir -p "$COMPANIES"; cp -p "$SNAP/companies.json" "$COMPANIES/companies.json"; }
+for C in "$SNAP"/companies/*/; do
+  [ -d "$C" ] || continue
+  SLUG="$(basename "$C")"; T="$COMPANIES/$SLUG"
+  case "$SLUG" in *[!a-z0-9-]*|"") continue;; esac
+  [ -d "$T" ] || { echo "skipping company $SLUG: it is not in $COMPANIES any more"; continue; }
+  mkdir -p "$T/data" "$T/vault"
+  rsync -a --exclude secrets.env "$C/data/" "$T/data/"; rm -f "$T/data/nexora.db-wal" "$T/data/nexora.db-shm"
+  for D in "$C"/hermes/*/; do
+    N="$(basename "$D")"; H="$T/hermes"; [ "$N" != default ] && H="$T/hermes/profiles/$N"
+    [ -d "$H" ] || { echo "skipping $SLUG/$N: that profile no longer exists"; continue; }
+    rsync -a --exclude skills "$D" "$H/"
+    [ -d "$D/skills" ] && rsync -a "$D/skills/" "$H/skills/"
+    [ -f "$D/memory_store.db" ] && { cp "$D/memory_store.db" "$H/memory_store.db.restored"; echo "$SLUG/$N: fact memory saved as $H/memory_store.db.restored"; }
+  done
+  [ -d "$C/vault" ] && rsync -a "$C/vault/" "$T/vault/"
+  echo "company $SLUG restored"
+done
 [ "$WAS" = 1 ] && systemctl --user start nexora-api.service
 echo "Restored."

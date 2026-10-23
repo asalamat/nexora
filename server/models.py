@@ -7,14 +7,15 @@ import threading
 import time
 from pathlib import Path
 
+import company
 import files
 import roster
 import store
 
 CACHE_S = 600
-_cache = {"at": 0.0, "val": {}, "key": None}
+_caches = {}  # company slug -> {"at", "val", "key"}
 _lock = threading.Lock()
-_py = {"path": None}
+_py = {}  # company slug -> interpreter path
 
 _SCRIPT = r"""
 import sys, json
@@ -47,8 +48,8 @@ def provider_of(profile):
 
 
 def _interpreters():
-    if _py["path"]:
-        return [_py["path"]]
+    if _py.get(company.current_slug()):
+        return [_py[company.current_slug()]]
     # Hermes keeps its dependencies in a venv under installs/; there can be
     # several generations, so try each until one can import hermes_cli.
     return sorted(glob.glob(str(roster.HERMES / "installs" / "*" / "environments" / "*" / "venv" / "bin" / "python3")))
@@ -66,7 +67,7 @@ def _ask_hermes(providers):
             continue
         line = next((l for l in p.stdout.splitlines() if l.startswith("@@")), None)
         if line:
-            _py["path"] = py
+            _py[company.current_slug()] = py
             return json.loads(line[2:])
         last = (p.stderr or p.stdout).strip()[-200:]
     return {pr: {"models": [], "error": last} for pr in providers}
@@ -77,6 +78,7 @@ def catalogue(force=False):
     per_agent = [(a, provider_of(a["profile"])) for a in agents]
     providers = sorted({p for _, p in per_agent if p})
     with _lock:
+        _cache = _caches.setdefault(company.current_slug(), {"at": 0.0, "val": {}, "key": None})
         if (not force and _cache["key"] == providers and time.time() - _cache["at"] < CACHE_S):
             data = _cache["val"]
         else:

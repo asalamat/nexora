@@ -11,10 +11,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import company
 import store
 
-# Resolved once, used everywhere (a container keeps it at /opt/data).
-HERMES = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
+# The current company's Hermes home (the first company keeps ~/.hermes, or HERMES_HOME, a container's /opt/data).
+HERMES = company.LazyPath("hermes")
 
 STATUS_LABELS = {"working": "Working", "active": "Active today",
                  "ready": "Ready", "unreachable": "Unreachable"}
@@ -25,7 +26,7 @@ CREATE TABLE IF NOT EXISTS agent_codes(
   profile TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, created_at REAL NOT NULL);
 """
 
-_cache = {"at": 0.0, "val": None}
+_caches = {}  # company slug -> {"at", "val"}
 _cache_lock = threading.Lock()
 
 
@@ -34,9 +35,13 @@ def _home(profile):
     return HERMES if profile in ("default", "", None) else HERMES / "profiles" / profile
 
 
+def _cache():
+    return _caches.setdefault(company.current_slug(), {"at": 0.0, "val": None})
+
+
 def invalidate():
     with _cache_lock:
-        _cache["at"] = 0.0
+        _cache()["at"] = 0.0
 
 
 # -- discovery ----------------------------------------------------------------
@@ -435,11 +440,13 @@ def roster(force=False):
     """Cached for 2 seconds so a dashboard polling every 5 does not re-read
     every database each time."""
     with _cache_lock:
-        if not force and _cache["val"] is not None and time.time() - _cache["at"] < 2:
-            return _cache["val"]
+        c = _cache()
+        if not force and c["val"] is not None and time.time() - c["at"] < 2:
+            return c["val"]
     val = _build()
     with _cache_lock:
-        _cache["val"], _cache["at"] = val, time.time()
+        c = _cache()
+        c["val"], c["at"] = val, time.time()
     return val
 
 

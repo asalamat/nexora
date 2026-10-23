@@ -28,6 +28,7 @@ nav a[aria-current=page]{background:var(--panel2);color:var(--text);box-shadow:i
 .shell{flex:1;min-width:0;display:flex;flex-direction:column}
 header{display:flex;align-items:center;gap:14px;padding:10px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
 header .sp{flex:1}
+header #co{max-width:220px;padding:5px 8px}
 header .clock{text-align:right;font-variant-numeric:tabular-nums;line-height:1.2}
 header .clock small{display:block;color:var(--mute);font-size:11px}
 main{padding:22px;flex:1;min-width:0}
@@ -90,7 +91,7 @@ details summary{cursor:pointer;color:var(--mute)}
 <div class="shell">
   <div id="banner" class="banner" role="alert">NEXORA is out of reach: the agents route is not answering.</div>
   <header>
-    <div id="hello"></div><div class="sp"></div>
+    <div id="hello"></div><select id="co" aria-label="Company" title="Company: each one has its own agents, memory, customers and notes"></select><div class="sp"></div>
     <div id="gw" class="pill">gateway</div>
     <div class="clock"><span id="time"></span><small id="tz"></small></div>
     <div id="opav" class="av" title="You"></div>
@@ -158,9 +159,10 @@ const tzOf = () => (S.settings && S.settings.timezone) || 'UTC';
 const fmtT = t => t ? new Date(t * 1000).toLocaleString([], { timeZone: tzOf(), dateStyle: 'medium', timeStyle: 'short' }) : '–';
 
 /* ---------- state, api, toasts ---------- */
-const S = { agents: [], fleet: {}, settings: {}, op: null, fails: 0 };
+const S = { agents: [], fleet: {}, settings: {}, op: null, fails: 0, company: null, companies: [] };
 async function api(path, body) {
-  const r = await fetch('/api' + path, body !== undefined ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const co = S.company ? { 'X-Company': S.company } : {};   // this tab's company, so a switch in another tab cannot redirect a write
+  const r = await fetch('/api' + path, body !== undefined ? { method: 'POST', headers: { 'Content-Type': 'application/json', ...co }, body: JSON.stringify(body) } : { headers: co });
   let d; try { d = await r.json(); } catch (e) { throw new Error('Unexpected reply (HTTP ' + r.status + ')'); }
   if (!d.ok) throw new Error(d.error || 'HTTP ' + r.status);
   return d;
@@ -682,6 +684,18 @@ page('voice', 'Voice', root => {
 });
 
 /* ---- settings ---- */
+function companyCard() {
+  const c = S.companies.find(x => x.slug === S.company) || {};
+  const nm = h('input', { value: c.name || '', maxlength: 60, 'aria-label': 'Company name' });
+  return h('div', { class: 'card col' }, h('h3', {}, 'This company'),
+    h('div', { class: 'mute' }, 'Everything you see is this company\'s alone: its agents, their memory and skills, customers, missions, documents and notes. Another company cannot read it.'),
+    h('label', {}, 'Name'), nm,
+    h('div', { class: 'mute' }, 'Agent home (SOUL, memory, skills): ' + (c.hermes || '')), h('div', { class: 'mute' }, 'Notes folder: ' + (c.vault || '')),
+    h('div', { class: 'row', style: 'margin-top:10px' },
+      h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/companies/rename', { slug: c.slug, name: nm.value }); await loadCompanies(); companyPicker(); }, 'Renamed') }, 'Rename'),
+      h('button', { class: 'btn', onclick: () => newCompany().catch(fail) }, 'New company…'),
+      c.slug !== 'main' ? h('button', { class: 'btn bad', onclick: e => { if (!confirm('Hide "' + c.name + '" from the list? Nothing is deleted; its folders stay on disk.')) return; act(e.target, async () => { await api('/companies/archive', { slug: c.slug }); await switchCompany('main'); }); } }, 'Hide this company') : null));
+}
 page('settings', 'Settings', root => {
   const body = h('div', { class: 'col' });
   root.append(h('h1', {}, 'Settings'), h('p', { class: 'sub' }, 'Who is running this, and how it looks on this device.'), body);
@@ -697,7 +711,7 @@ page('settings', 'Settings', root => {
         h('div', { class: 'row', style: 'margin-top:10px' }, h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { await api('/settings', { settings: { display_name: dn.value, timezone: tz.value, voice_engine: eng.value } }); await draw(); header(); }, 'Saved') }, 'Save'),
           h('button', { class: 'btn', onclick: () => up.click() }, 'Your picture'), up, h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/avatars/set', { owner: 'operator', reset: true }); await draw(); }) }, 'Remove picture'))),
       h('div', { class: 'card col' }, h('h3', {}, 'Palette (saved on this device)'), h('div', { class: 'row' }, THEMES.map(([k, l]) => h('button', { class: 'btn', 'aria-pressed': String(document.documentElement.dataset.theme === k), style: document.documentElement.dataset.theme === k ? 'border-color:var(--accent)' : '', onclick: () => { document.documentElement.dataset.theme = k; localStorage.setItem('nx.theme', k); draw(); } }, l)))));
-    const box = h('div', { class: 'card col' }); body.append(box); cloud(box).catch(fail);
+    const box = h('div', { class: 'card col' }); body.append(box); cloud(box).catch(fail); body.append(companyCard());
   }
   async function cloud(box) {
     const d = await api('/cloud');
@@ -732,7 +746,31 @@ async function loadSettings() {
   S.settings = (await api('/settings')).settings;
   try { S.op = (await api('/avatars/operator')).avatar; } catch (e) { S.op = null; }
 }
+async function loadCompanies() {
+  const d = await api('/companies'); S.companies = d.companies;
+  if (!S.company) S.company = d.current;
+}
+async function switchCompany(slug) {
+  const r = await fetch('/api/companies/switch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slug }) });
+  const d = await r.json(); if (!d.ok) throw new Error(d.error);
+  localStorage.setItem('nx.company.switched', slug + ':' + Date.now());   // the other open tabs reload on this
+  location.reload();
+}
+async function newCompany() {
+  const name = prompt('Name of the new company (it gets its own agents, memory, customers and notes)'); if (!name || !name.trim()) return false;
+  const cur = S.companies.find(c => c.slug === S.company);
+  const copy = cur && confirm('Copy the model settings and API keys from "' + cur.name + '" so the new company\'s agents can answer straight away?\n\nOK = copy them (the keys are then stored in both companies).\nCancel = start with none; you add them in Settings.');
+  const d = await api('/companies', { name: name.trim(), copy_login_from: copy ? cur.slug : '' });
+  await switchCompany(d.created); return true;
+}
+addEventListener('storage', e => { if (e.key === 'nx.company.switched') location.reload(); });
+function companyPicker() {
+  const sel = $('#co'); sel.replaceChildren(...S.companies.filter(c => !c.archived).map(c => h('option', { value: c.slug, selected: c.slug === S.company }, c.name)), h('option', { value: '+new' }, '+ New company…'));
+  sel.value = S.company;
+  sel.onchange = () => { const v = sel.value; sel.value = S.company; if (v === '+new') newCompany().catch(fail); else if (v !== S.company) switchCompany(v).catch(fail); };
+}
 function header() {
+  companyPicker();
   const name = displayName();
   $('#hello').textContent = name ? 'Hello, ' + name : 'NEXORA';
   const av = $('#opav'); av.replaceChildren(); av.style.background = '';
@@ -755,6 +793,7 @@ async function pulse() {
 }
 (async () => {
   $('#nav').append(h('div', { class: 'brand' }, 'NEXORA'), ...PAGES.map(p => h('a', { href: '#' + p.id }, p.label)));
+  try { await loadCompanies(); } catch (e) { }
   try { await loadSettings(); } catch (e) { }
   header(); tick(); setInterval(tick, 1000); pulse(); setInterval(pulse, 5000); setInterval(() => loadSettings().then(header).catch(() => { }), 60000);
   addEventListener('hashchange', route); route();

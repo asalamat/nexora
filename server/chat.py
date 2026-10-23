@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+import company
 import roster
 import store
 import vault
@@ -43,7 +44,7 @@ _NOISE = re.compile(r"^\s*(session_id:|.*tirith|warning[: ]|\[warn|⚠|note: )",
 
 def _lock(profile):
     with _locks_guard:
-        return _locks.setdefault(profile, threading.Lock())
+        return _locks.setdefault((company.current_slug(), profile), threading.Lock())
 
 
 def hermes_bin():
@@ -97,7 +98,7 @@ def run_turn(profile, conv, text, image=None):
         t0 = time.time()
         try:
             p = subprocess.run(cmd, input=text, capture_output=True, text=True,
-                               timeout=TIMEOUT_S, cwd=str(Path.home()))
+                               timeout=TIMEOUT_S, cwd=str(Path.home()), env=company.env())
         except subprocess.TimeoutExpired:
             raise RuntimeError("The agent did not answer within %d seconds" % TIMEOUT_S)
         ms = int((time.time() - t0) * 1000)

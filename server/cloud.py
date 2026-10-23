@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
+import company
 import files
 import roster
 import store
@@ -24,7 +25,11 @@ PROVIDERS = {
     "openai": {"label": "OpenAI", "env": "OPENAI_API_KEY", "base": "https://api.openai.com/v1"},
 }
 _OPENAI_SKIP = re.compile(r"embed|audio|tts|whisper|realtime|transcribe|moderation|image|dall|davinci|babbage|search|instruct", re.I)
-_cache = {}
+_cache = {}  # (company slug, provider) -> (time, model ids)
+
+
+def _k(pid):
+    return (company.current_slug(), pid)
 _lock = threading.Lock()
 
 
@@ -89,7 +94,7 @@ def _fetch_models(pid, key):
 
 def models_for(pid, force=False):
     with _lock:
-        hit = _cache.get(pid)
+        hit = _cache.get(_k(pid))
         if hit and not force and time.time() - hit[0] < CACHE_S:
             return hit[1]
     try:
@@ -97,7 +102,7 @@ def models_for(pid, force=False):
     except ValueError:
         ids = []
     with _lock:
-        _cache[pid] = (time.time(), ids)
+        _cache[_k(pid)] = (time.time(), ids)
     return ids
 
 
@@ -190,7 +195,7 @@ def register(route, ApiError):
         for home in _homes():
             _env_set(home / ".env", PROVIDERS[pid]["env"], key)
         with _lock:
-            _cache[pid] = (time.time(), ids)
+            _cache[_k(pid)] = (time.time(), ids)
         store.audit("operator", "cloud.key", {"provider": pid})  # never the key
         return {"provider": pid, "connected": True, "models": ids}
 
@@ -205,7 +210,7 @@ def register(route, ApiError):
         for home in _homes():
             _env_set(home / ".env", PROVIDERS[pid]["env"], None)
         with _lock:
-            _cache.pop(pid, None)
+            _cache.pop(_k(pid), None)
         roster.invalidate()
         store.audit("operator", "cloud.remove", {"provider": pid, "back_to_local": moved})
         return {"provider": pid, "connected": False, "back_to_local": moved}

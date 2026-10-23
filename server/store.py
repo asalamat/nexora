@@ -10,9 +10,13 @@ import threading
 import time
 from pathlib import Path
 
+import company
+
 # An env override exists so a fresh clone can be tested without writing into
 # the original checkout's data folder (the default is an absolute path).
-DATA = Path(os.environ.get("NEXORA_DATA", Path.home() / "nexora" / "data"))
+# LEGACY_DATA is the first company's folder; DATA follows whichever company the request is in.
+LEGACY_DATA = Path(os.environ.get("NEXORA_DATA", Path.home() / "nexora" / "data"))
+DATA = company.LazyPath("data")
 DB_PATH = DATA / "nexora.db"
 
 _local = threading.local()
@@ -20,7 +24,8 @@ _local = threading.local()
 # The obvious non-reentrant version deadlocks on the first request and looks
 # like a hang rather than an error.
 _lock = threading.RLock()
-_applied = set()
+_applied = set()   # (database path, schema name)
+_schemas = {}      # schema name -> sql, so a company opened later gets every table
 
 _CORE = """
 CREATE TABLE IF NOT EXISTS settings(
@@ -32,28 +37,40 @@ CREATE TABLE IF NOT EXISTS audit(
 
 
 def con():
-    c = getattr(_local, "con", None)
+    """One connection per thread per company database."""
+    path = str(DB_PATH)
+    conns = getattr(_local, "conns", None)
+    if conns is None:
+        conns = _local.conns = {}
+    c = conns.get(path)
     if c is None:
         DATA.mkdir(parents=True, exist_ok=True)
-        c = sqlite3.connect(DB_PATH, timeout=30)
+        c = sqlite3.connect(path, timeout=30)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA journal_mode=WAL")
         c.execute("PRAGMA busy_timeout=30000")
         # Core tables are applied directly on this connection, not via ensure().
         c.executescript(_CORE)
-        _local.con = c
+        conns[path] = c
+        # A database opened for the first time gets every table the modules have declared so far.
+        for name, sql in list(_schemas.items()):
+            c.executescript(sql)
+            _applied.add((path, name))
     return c
 
 
 def ensure(schema_sql, name):
-    """Apply a CREATE TABLE IF NOT EXISTS block once per process."""
-    if name in _applied:
+    """Apply a CREATE TABLE IF NOT EXISTS block once per process, per company database."""
+    _schemas[name] = schema_sql
+    c = con()
+    key = (str(DB_PATH), name)
+    if key in _applied:
         return
     with _lock:
-        if name in _applied:
+        if key in _applied:
             return
-        con().executescript(schema_sql)
-        _applied.add(name)
+        c.executescript(schema_sql)
+        _applied.add(key)
 
 
 def query(sql, args=()):

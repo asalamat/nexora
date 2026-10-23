@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import chat
+import company
 
 ALLOWED = {
     ("kanban", "create"), ("kanban", "reclaim"), ("kanban", "assign"),
@@ -70,7 +71,7 @@ def run(args, profile=None, input=None, timeout=60):
     cmd += argv
     try:
         p = subprocess.run(cmd, input=input, capture_output=True, text=True, timeout=timeout,
-                           cwd=str(Path.home()))
+                           cwd=str(Path.home()), env=company.env())
     except subprocess.TimeoutExpired:
         raise CtlError("hermes %s timed out after %ds" % (" ".join(argv[:2]), timeout))
     return p.returncode, chat._ANSI.sub("", p.stdout), chat._ANSI.sub("", p.stderr)

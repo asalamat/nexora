@@ -25,6 +25,7 @@ import warnings
 from collections import deque
 from pathlib import Path
 
+import company
 import store
 
 RING_BYTES = 64 * 1024
@@ -62,7 +63,7 @@ class Session:
         self.cond = threading.Condition()
         self.alive = True
         self.exit_code = None
-        env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor",  # no TERM, no colour in xterm.js
+        env = dict(company.env(), TERM="xterm-256color", COLORTERM="truecolor",  # no TERM, no colour in xterm.js
                    COLUMNS=str(cols), LINES=str(rows))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # fork in a threaded process: the child only ever execs

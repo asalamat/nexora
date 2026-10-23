@@ -34,7 +34,7 @@ HERE = Path(__file__).resolve().parent
 # Order is irrelevant, but the whole list is written now so that every module
 # added later is picked up with no further wiring.
 MODULES = ("settings", "avatars", "chat", "voice", "missions", "workforce",
-           "cron", "docs", "health", "traffic", "files", "terminal", "models", "cloud", "customers")
+           "cron", "docs", "health", "traffic", "files", "terminal", "models", "cloud", "customers", "company")
 
 ROUTES = {}          # (METHOD, path) -> handler(req, query, body)
 RAW_BODY_PATHS = set()  # paths whose POST body is handed over as raw bytes
@@ -205,7 +205,32 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(413, "Request body is over the 30 MB limit (attachments travel as base64, a third bigger than the file, so about 22 MB of real files is the most one request can carry)")
         return self.rfile.read(n) if n else b""
 
+    def _company_of(self):
+        """The company this request is for: the X-Company header, else the cookie the switcher sets, else main.
+        A named company that does not exist is an error; a stale cookie only falls back to main."""
+        import company
+        named = (self.headers.get("X-Company") or "").strip()
+        if named:
+            return company.resolve(named)
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == company.COOKIE and v:
+                try:
+                    return company.resolve(v)
+                except company.CompanyError:
+                    break
+        return company.MAIN
+
     def _dispatch(self, method):
+        import company
+        try:
+            slug = self._company_of()
+        except company.CompanyError as e:
+            return self._error(400, str(e))
+        with company.use(slug):
+            self._dispatch_in_company(method)
+
+    def _dispatch_in_company(self, method):
         try:
             parts = urlsplit(self.path)
             path = parts.path

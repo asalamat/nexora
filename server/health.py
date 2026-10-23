@@ -8,6 +8,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+import company
 import roster
 
 INTERVAL = 3
@@ -179,6 +180,20 @@ def _proc_ticks():
     return out
 
 
+def _in_company(pid):
+    """False for an agent process that belongs to another company: its HERMES_HOME names a different
+    Hermes home. A process with no HERMES_HOME runs in the first company's home."""
+    root = Path(company.get(company.MAIN)["hermes"])
+    try:
+        for e in open("/proc/%d/environ" % pid, "rb").read().split(b"\0"):
+            if e.startswith(b"HERMES_HOME="):
+                home = Path(e[12:].decode())
+                root = home.parent.parent if home.parent.name == "profiles" else home
+    except OSError:
+        pass
+    return root == Path(company.current()["hermes"])
+
+
 def _agent_of(pid, owned):
     """Which agent a process belongs to. The profile is the command line's own -p;
     no -p means default; a gateway carries no -p, so its HERMES_HOME says. Matching on
@@ -195,6 +210,8 @@ def _agent_of(pid, owned):
     if not any(("hermes-agent" in a and "mcp_death_supervisor" not in a) or os.path.basename(a) == "hermes" for a in argv[:5]):
         return None
     profile = "default"
+    if not _in_company(pid):
+        return None
     if "-p" in argv:
         i = argv.index("-p")
         if i + 1 < len(argv):

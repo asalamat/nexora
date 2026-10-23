@@ -40,14 +40,14 @@ RULES = (
     "- Never paste the owner's name, files or anything from this machine into an external service or third-party tool.\n"
     "- Your own state lives under ~/.hermes and is yours. The dashboard reads it and never writes to it, except the files a person is meant to edit.\n\n")
 
-LOG_PATH = str(store.DATA / "activity.log")
 # An absolute path and a ready-made command: "~" does not resolve reliably inside an
 # agent's shell (a test run wrote to ~/.hermes/data and left $(date) unexpanded).
-HABITS = (
+def habits():
+    return (
     "## Habits\n\n"
     "- After finishing any piece of real work, append exactly one line to the activity log by running this shell command, "
     "with your own name and a short description filled in: "
-    "echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) | YOURNAME | what was done | how long it took\" >> " + LOG_PATH + "\n"
+    "echo \"$(date -u +%Y-%m-%dT%H:%M:%SZ) | YOURNAME | what was done | how long it took\" >> " + str(store.DATA / "activity.log") + "\n"
     "- When something is outside your job, do not attempt it. Answer in one line naming the teammate who should do it.\n")
 
 # -- library ---------------------------------------------------------------------
@@ -241,7 +241,7 @@ def register(route, ApiError):
             me = {"short": title, "profile": profile, "role": description, "name": title + " Agent"}
             core = re.sub(r"(?ms)^#+\s*The team\b.*?(?=^#+\s|\Z)", "", directions).strip()
             core = re.sub(r"(?m)^Your name is .*\n+", "", core, count=1)
-            soul = "Your name is %s.\n\n%s\n\n%s\n%s" % (title, core, team_block([a for a in agents_now if a["profile"] != profile] + [me]), RULES + HABITS)
+            soul = "Your name is %s.\n\n%s\n\n%s\n%s" % (title, core, team_block([a for a in agents_now if a["profile"] != profile] + [me]), (RULES + habits()).replace("~/.hermes", str(roster.HERMES)))
             files.save(profile, "SOUL.md", soul)
             if model:
                 files.set_model(profile, model)

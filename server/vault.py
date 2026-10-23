@@ -4,11 +4,11 @@ A small local model does not reliably open its own notes: asked about a customer
 store and never read the vault. So NEXORA finds the customer notes that a message mentions and puts them in
 front of the agent as context. Read only; the agents write the vault themselves.
 """
-import os
 import re
-from pathlib import Path
 
-VAULT = Path(os.environ.get("NEXORA_VAULT") or Path.home() / "ObsidianVault" / "Hermes")
+import company
+
+VAULT = company.LazyPath("vault")
 CUSTOMERS = VAULT / "NEXORA" / "Customers"
 MAX_NOTES = 3
 MAX_CHARS = 3000
