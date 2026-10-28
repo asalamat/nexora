@@ -546,16 +546,31 @@ page('evidence', 'Evidence', root => {
   let matter = localStorage.getItem('nx.evidence.matter') || '', items = [], matters = [];
   const dl = h('datalist', { id: 'ev-matters' }), mIn = h('input', { value: matter, list: 'ev-matters', placeholder: 'Matter reference, e.g. SMITH-2026-01', 'aria-label': 'Matter', onchange: () => { matter = mIn.value.trim(); localStorage.setItem('nx.evidence.matter', matter); load(); } });
   const table = h('div', { class: 'card col' }), note = h('p', { class: 'sub' });
-  const fIn = h('input', { type: 'file', hidden: true }), desc = h('input', { placeholder: 'What it is (neutral description)', 'aria-label': 'Description' }), src = h('input', { placeholder: 'Where it came from (client, witness, court, search...)', 'aria-label': 'Source' });
+  const fIn = h('input', { type: 'file', multiple: true, hidden: true }), desc = h('input', { placeholder: 'What it is (neutral description)', 'aria-label': 'Description' }), src = h('input', { placeholder: 'Where it came from (client, witness, court, search...)', 'aria-label': 'Source' });
   const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(f); });
-  fIn.addEventListener('change', async () => {
-    const f = fIn.files[0]; fIn.value = ''; if (!f) return;
+  async function upload(files) {
+    files = [...files]; if (!files.length) return;
     if (!matter) return fail(new Error('Enter the matter reference first'));
-    await act(null, async () => { await api('/evidence/add', { matter, name: f.name, description: desc.value, source: src.value, data: await b64(f) }); desc.value = ''; src.value = ''; await load(); }, 'Stored untouched with its fingerprint');
-  });
+    if (!src.value.trim()) return fail(new Error('Say where these came from first (client, witness, court, search...)'));
+    let ok = 0; const bad = [];
+    for (const f of files) {
+      note.textContent = 'Uploading ' + (ok + bad.length + 1) + ' of ' + files.length + ': ' + f.name;
+      try { await api('/evidence/add', { matter, name: f.name, description: desc.value, source: src.value, data: await b64(f) }); ok++; }
+      catch (e) { bad.push(f.name + ' (' + e.message + ')'); }
+    }
+    desc.value = '';
+    await load();
+    if (ok) toast(ok + ' file(s) stored untouched with fingerprints');
+    if (bad.length) fail(new Error('Not stored: ' + bad.join('; ')));
+  }
+  fIn.addEventListener('change', () => { const fs = [...fIn.files]; fIn.value = ''; upload(fs); });
+  const drop = h('div', { class: 'mute', style: 'border:2px dashed #888;border-radius:8px;padding:18px;text-align:center' }, 'Or drop files here');
+  drop.addEventListener('dragover', e => { e.preventDefault(); drop.style.borderColor = '#4a9'; });
+  drop.addEventListener('dragleave', () => { drop.style.borderColor = '#888'; });
+  drop.addEventListener('drop', e => { e.preventDefault(); drop.style.borderColor = '#888'; upload(e.dataTransfer.files); });
   root.append(h('h1', {}, 'Evidence'), h('p', { class: 'sub' }, 'Each item is stored once, exactly as received, read-only, with a fingerprint and a record of who handled it. It is never edited or deleted; it can only be withdrawn, with a reason.'), dl,
-    h('div', { class: 'card col' }, h('label', {}, 'Matter'), mIn, h('label', {}, 'Add an item'), desc, src,
-      h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => fIn.click() }, 'Choose file and store'), fIn,
+    h('div', { class: 'card col' }, h('label', {}, 'Matter'), mIn, h('label', {}, 'Upload documents or evidence (any number of files)'), desc, src, drop,
+      h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => fIn.click() }, 'Upload files'), fIn,
         h('button', { class: 'btn', onclick: e => act(e.target, async () => { if (!matter) throw new Error('Enter the matter reference first'); const r = await api('/evidence/verify', { matter }); await load(); toast(r.failed ? r.failed + ' of ' + r.checked + ' FAILED the fingerprint check' : r.checked + ' item(s) match their fingerprints', !!r.failed); }) }, 'Verify fingerprints'))),
     note, table);
   async function load() {
