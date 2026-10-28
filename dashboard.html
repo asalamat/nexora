@@ -754,7 +754,20 @@ page('health', 'Health', root => {
 page('files', 'Files', root => {
   let tree = null, ag = null, path = null, mtime = null;
   const left = h('div', { class: 'card col' }), right = h('div', { class: 'card col' });
-  root.append(h('h1', {}, 'Files'), h('p', { class: 'sub' }, 'The few files a person is meant to edit. Every save keeps a backup first.'), h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, left, right));
+  const vSel = h('select', { 'aria-label': 'Folder' }), vNote = h('div', { class: 'mute' }), vIn = h('input', { type: 'file', multiple: true, hidden: true });
+  const vb64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(f); });
+  async function vaultFolders() { try { const d = await api('/vault/folders'); vSel.replaceChildren(...d.folders.map(f => h('option', { value: f }, f || '(top of the notes folder)'))); vNote.textContent = 'Notes folder: ' + d.root + '. Evidence goes on the Evidence page.'; } catch (e) { fail(e); } }
+  async function vaultUpload(files) {
+    let ok = 0; const bad = [];
+    for (const f of files) { vNote.textContent = 'Uploading ' + (ok + bad.length + 1) + ' of ' + files.length + ': ' + f.name; try { await api('/vault/upload', { folder: vSel.value, name: f.name, data: await vb64(f) }); ok++; } catch (e) { bad.push(f.name + ' (' + e.message + ')'); } }
+    vNote.textContent = ok + ' saved to ' + (vSel.value || 'the top of the notes folder') + (bad.length ? '. Not saved: ' + bad.join('; ') : '.');
+    toast(bad.length ? bad.length + ' file(s) not saved' : ok + ' file(s) saved', !!bad.length);
+  }
+  vIn.addEventListener('change', () => { const fs = [...vIn.files]; vIn.value = ''; vaultUpload(fs); });
+  const vCard = h('div', { class: 'card col' }, h('h3', {}, 'Upload to the notes folder'), h('p', { class: 'mute' }, 'Reference files the agents can read. An existing file is never overwritten.'),
+    h('div', { class: 'row' }, vSel, h('button', { class: 'btn pri', onclick: () => vIn.click() }, 'Upload files'), vIn), vNote);
+  vaultFolders();
+  root.append(h('h1', {}, 'Files'), h('p', { class: 'sub' }, 'The few files a person is meant to edit. Every save keeps a backup first.'), vCard, h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, left, right));
   function drawLeft() {
     const a = tree.agents.find(x => x.code === ag) || tree.agents[0]; ag = a.code;
     left.replaceChildren(h('select', { 'aria-label': 'Agent', onchange: e => { ag = e.target.value; path = null; drawLeft(); } }, tree.agents.map(x => h('option', { value: x.code, selected: x.code === ag }, x.name + ' (' + x.count + ')'))),
