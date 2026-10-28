@@ -545,7 +545,15 @@ page('docs', 'Docs', root => {
 page('evidence', 'Evidence', root => {
   let matter = localStorage.getItem('nx.evidence.matter') || '', items = [], matters = [];
   const dl = h('datalist', { id: 'ev-matters' }), mIn = h('input', { value: matter, list: 'ev-matters', placeholder: 'Matter reference, e.g. SMITH-2026-01', 'aria-label': 'Matter', onchange: () => { matter = mIn.value.trim(); localStorage.setItem('nx.evidence.matter', matter); load(); } });
-  const table = h('div', { class: 'card col' }), note = h('p', { class: 'sub' });
+  const table = h('div', { class: 'card col' }), note = h('p', { class: 'sub' }), cases = h('div', { class: 'row' });
+  const upBtn = h('button', { class: 'btn pri', onclick: () => pickFor(matter) }, 'Upload files');
+  function setMatter(m) { matter = m; mIn.value = m; localStorage.setItem('nx.evidence.matter', m); return load(); }
+  async function pickFor(m) {   // the case is fixed first, then the source is asked for, then the files
+    if (!m) return fail(new Error('Pick a case below, or type a new matter reference first'));
+    if (m !== matter) await setMatter(m);
+    if (!src.value.trim()) { src.focus(); return fail(new Error('Say where these came from first (client, witness, court, search...), then press Upload again')); }
+    fIn.click();
+  }
   const fIn = h('input', { type: 'file', multiple: true, hidden: true }), desc = h('input', { placeholder: 'What it is (neutral description)', 'aria-label': 'Description' }), src = h('input', { placeholder: 'Where it came from (client, witness, court, search...)', 'aria-label': 'Source' });
   const b64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(f); });
   async function upload(files) {
@@ -569,13 +577,15 @@ page('evidence', 'Evidence', root => {
   drop.addEventListener('dragleave', () => { drop.style.borderColor = '#888'; });
   drop.addEventListener('drop', e => { e.preventDefault(); drop.style.borderColor = '#888'; upload(e.dataTransfer.files); });
   root.append(h('h1', {}, 'Evidence'), h('p', { class: 'sub' }, 'Each item is stored once, exactly as received, read-only, with a fingerprint and a record of who handled it. It is never edited or deleted; it can only be withdrawn, with a reason.'), dl,
-    h('div', { class: 'card col' }, h('label', {}, 'Matter'), mIn, h('label', {}, 'Upload documents or evidence (any number of files)'), desc, src, drop,
-      h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => fIn.click() }, 'Upload files'), fIn,
+    h('div', { class: 'card col' }, h('label', {}, 'Cases (press one to upload to it)'), cases, h('label', {}, 'Matter (type a new reference to start a new case)'), mIn, h('label', {}, 'Upload documents or evidence (any number of files)'), desc, src, drop,
+      h('div', { class: 'row' }, upBtn, fIn,
         h('button', { class: 'btn', onclick: e => act(e.target, async () => { if (!matter) throw new Error('Enter the matter reference first'); const r = await api('/evidence/verify', { matter }); await load(); toast(r.failed ? r.failed + ' of ' + r.checked + ' FAILED the fingerprint check' : r.checked + ' item(s) match their fingerprints', !!r.failed); }) }, 'Verify fingerprints'))),
     note, table);
   async function load() {
     const d = await api('/evidence' + (matter ? '?matter=' + encodeURIComponent(matter) : '')); items = d.items; matters = d.matters;
     dl.replaceChildren(...matters.map(m => h('option', { value: m })));
+    cases.replaceChildren(...(matters.length ? matters.map(m => h('button', { class: 'btn' + (m === matter ? ' pri' : ''), 'aria-pressed': String(m === matter), onclick: () => pickFor(m) }, '⬆ ' + m)) : [h('span', { class: 'mute' }, 'No cases yet: type a matter reference below.')]));
+    upBtn.textContent = matter ? 'Upload to ' + matter : 'Upload files';
     note.textContent = matter ? 'Files are kept in ' + d.folder + '/' + matter + ' (the agents read them there, read-only).' : 'Choose or type a matter reference.';
     table.replaceChildren(h('h3', {}, matter ? 'Held for ' + matter : 'No matter chosen'), ...(items.length ? items.map(i => h('div', { class: 'row' },
       h('b', { style: 'min-width:70px' }, i.ref), h('div', { style: 'flex:1;min-width:220px' }, h('div', {}, i.name + ' · ' + (i.description || 'no description')), h('div', { class: 'mute' }, 'From ' + i.source + ' · ' + fmtT(i.received_at) + ' · ' + Math.ceil(i.size / 1024) + ' KB · sha256 ' + i.sha256.slice(0, 16) + (i.status !== 'held' ? ' · WITHDRAWN: ' + i.withdrawn_reason : ''))),
