@@ -265,11 +265,31 @@ page('chat', 'Chat', root => {
   const list = h('div', { class: 'list col card' }), msgs = h('div', { class: 'msgs', 'aria-live': 'polite' }), box = h('textarea', { rows: 3, placeholder: 'Message… (Ctrl+Enter to send)', 'aria-label': 'Message' }),
     chips = h('div', { class: 'chips' }), fileIn = h('input', { type: 'file', multiple: true, hidden: true }), title = h('h2');
   const sendBtn = h('button', { class: 'btn pri', onclick: send }, 'Send');
+  // Only the Evidence Custodian gets this: files go into the evidence store under a case, not into the chat.
+  const evCase = h('select', { 'aria-label': 'Case' }), evNew = h('input', { placeholder: 'or new case, e.g. SMITH-2026-01', 'aria-label': 'New case' }), evSrc = h('input', { placeholder: 'Where it came from (client, witness, court...)', 'aria-label': 'Source' }),
+    evIn = h('input', { type: 'file', multiple: true, hidden: true }), evNote = h('div', { class: 'mute' });
+  const evBar = h('div', { class: 'card col', style: 'display:none' }, h('strong', {}, 'Upload evidence to a case'),
+    h('div', { class: 'row' }, evCase, evNew, evSrc, h('button', { class: 'btn pri', onclick: () => evPick() }, 'Upload to case'), evIn), evNote);
+  const evB64 = f => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Could not read the file')); r.readAsDataURL(f); });
+  async function evCases() { try { const m = (await api('/evidence')).matters; evCase.replaceChildren(h('option', { value: '' }, m.length ? 'Pick a case…' : 'No cases yet'), ...m.map(x => h('option', { value: x, selected: x === localStorage.getItem('nx.evidence.matter') }, x))); } catch (e) { fail(e); } }
+  function evPick() {
+    const m = evNew.value.trim() || evCase.value;
+    if (!m) return fail(new Error('Pick a case, or type a new one'));
+    if (!evSrc.value.trim()) { evSrc.focus(); return fail(new Error('Say where these came from first, then press Upload again')); }
+    evIn.click();
+  }
+  evIn.addEventListener('change', async () => {
+    const m = evNew.value.trim() || evCase.value, fs = [...evIn.files]; evIn.value = ''; let ok = 0; const bad = [];
+    for (const f of fs) { evNote.textContent = 'Uploading ' + (ok + bad.length + 1) + ' of ' + fs.length + ': ' + f.name; try { await api('/evidence/add', { matter: m, name: f.name, source: evSrc.value, received_by: 'evidence-custodian chat', data: await evB64(f) }); ok++; } catch (e) { bad.push(f.name + ' (' + e.message + ')'); } }
+    evNote.textContent = ok + ' stored under ' + m + ' with fingerprints' + (bad.length ? '. Not stored: ' + bad.join('; ') : '. Tell the custodian the case reference so it can work on them.');
+    localStorage.setItem('nx.evidence.matter', m); evNew.value = ''; await evCases(); evCase.value = m;
+    toast(bad.length ? bad.length + ' file(s) not stored' : ok + ' file(s) stored', !!bad.length);
+  });
   const auto = h('input', { type: 'checkbox', checked: localStorage.getItem('nx.autosend') === '1', onchange: e => localStorage.setItem('nx.autosend', e.target.checked ? '1' : '0') });
   const micBtn = h('button', { class: 'btn', onclick: () => micToggle(micBtn, text => { box.value = (box.value + ' ' + text).trim(); box.focus(); if (auto.checked) send(); }) }, '🎤 Speak');
   root.append(h('div', { class: 'chat' }, list, h('div', { class: 'card col', style: 'min-height:0' },
     h('div', { class: 'row' }, title, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/chat/forget', { agent: cur }); lastKey = ''; await history(); }, 'Started a new conversation') }, 'New conversation')),
-    msgs, chips, box, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Attach'), fileIn, micBtn, h('label', { style: 'margin:0;display:flex;gap:5px;align-items:center' }, auto, 'send when I stop'), h('div', { class: 'sp' }), sendBtn))));
+    msgs, evBar, chips, box, h('div', { class: 'row' }, h('button', { class: 'btn', onclick: () => fileIn.click() }, 'Attach'), fileIn, micBtn, h('label', { style: 'margin:0;display:flex;gap:5px;align-items:center' }, auto, 'send when I stop'), h('div', { class: 'sp' }), sendBtn))));
   cleanups.push(() => { Mic.rec && Mic.rec.state === 'recording' && Mic.rec.stop(); });
   box.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
   fileIn.addEventListener('change', async () => {
@@ -283,6 +303,7 @@ page('chat', 'Chat', root => {
   function drawList() {
     list.replaceChildren(...S.agents.map(a => h('button', { 'aria-pressed': String(a.code === cur), onclick: () => pick(a.code) }, avatar(a, 30), h('span', {}, a.short, h('div', { class: 'mute', style: 'font-size:11px' }, a.status_label)))));
     const a = agentBy(cur); title.textContent = a ? a.name : 'Chat';
+    const isEv = !!a && /evidence/i.test(a.profile + ' ' + a.name); if ((evBar.style.display !== 'none') !== isEv) { evBar.style.display = isEv ? '' : 'none'; isEv && evCases(); }
   }
   async function history() {
     if (!cur) return;
@@ -446,6 +467,15 @@ page('flow', 'Flow', root => {
       const rank = { sent: 1, done: 2, work: 3, fail: 4 };
       [[x.to, st === 'work' ? 'working' : st === 'sent' ? 'waiting' : st === 'fail' ? 'failed' : (recent ? 'done' : '')]].forEach(([c, ns]) => { if (ns && (!nodeState[c] || rank[st] >= nodeState[c].r)) nodeState[c] = { s: ns, r: rank[st] }; });
     });
+    agents.forEach(a => {   // working with no card behind it: someone is talking to it, or a scheduled job is running
+      if (a.status !== 'working' || (nodeState[a.code] && nodeState[a.code].s === 'working') || !pos[a.code] || pos[a.code] === pos.YOU) return;
+      nodeState[a.code] = { s: 'working', r: 3 };
+      const A = pos.YOU, B = pos[a.code], id = 'pw' + a.code.replace(/\W/g, ''), d = 'M' + A.x + ' ' + A.y + ' L' + B.x + ' ' + B.y;
+      if (B === pos[(agents.find(x => x.profile === 'default') || agents[0] || {}).code]) return;
+      g.push(sv('path', { id, d, class: 'ed work' }));
+      const c = sv('circle', { r: 5, fill: 'var(--accent)' }), an = sv('animateMotion', { dur: '1.8s', repeatCount: 'indefinite', keyPoints: '0;1', keyTimes: '0;1', calcMode: 'linear' });
+      an.append(sv('mpath', { href: '#' + id })); c.append(an); g.push(c);
+    });
     const leadCode = (agents.find(a => a.profile === 'default') || agents[0] || {}).code, L = pos[leadCode];
     (ms || []).filter(m => ['planning', 'awaiting_approval', 'running', 'review'].includes(m.status) && L).forEach((m, i) => {
       const A = pos.YOU, id = 'pm' + m.id.replace(/\W/g, ''), off = (i - 0.5 * ((ms.length > 1) ? 1 : 0)) * 36, st = m.status === 'running' ? 'work' : m.status === 'review' ? 'done' : 'sent';
@@ -489,12 +519,17 @@ page('flow', 'Flow', root => {
       sel.replaceChildren(h('option', { value: '' }, 'Everything recent'), ...ms.slice(0, 25).map(m => h('option', { value: m.id, selected: m.id === mission }, m.id + ' · ' + (m.name || m.objective || '').slice(0, 40) + ' · ' + m.status)));
       sel.value = mission; sel.dataset.ready = '1'; sel.dataset.n = String(ms.length);
     }
-    bar.replaceChildren(...ms.filter(m => ['planning', 'awaiting_approval', 'running', 'review'].includes(m.status)).map(m => h('span', { class: 'chip' }, m.id + ' ' + m.status)));
-    const d = await api('/traffic?limit=40' + (mission ? '&mission=' + mission : '')), ex = d.exchanges.slice(-40);
+    const d = await api('/traffic?limit=300' + (mission ? '&mission=' + mission : '')), isOpen = x => !['done', 'archived'].includes(x.status), recent = d.exchanges.slice(-40);
+    const ex = [...d.exchanges.filter(x => isOpen(x) && !recent.includes(x)), ...recent];
     const names = {}; S.agents.forEach(a => names[a.code] = a.short); names.YOU = 'You';
+    const busy = S.agents.filter(a => a.status === 'working'), open = d.exchanges.filter(isOpen), n = st => open.filter(x => st(x)).length;
+    const running = n(x => x.claimed_at && !x.failed), queued = n(x => !x.claimed_at && !x.failed), stuck = n(x => x.failed);
+    bar.replaceChildren(h('span', { class: 'chip' }, busy.length ? 'Working now: ' + busy.map(a => a.short).join(', ') : 'No agent is working right now'),
+      h('span', { class: 'chip' }, running + ' running · ' + queued + ' waiting · ' + stuck + ' blocked'),
+      ...ms.filter(m => ['planning', 'awaiting_approval', 'running', 'review'].includes(m.status)).map(m => h('span', { class: 'chip' }, m.id + ' ' + m.status)));
     draw(ex, S.agents, ms);
     const evs = events(ex, names, ms);
-    feed.replaceChildren(...(evs.length ? evs.map(e => h('div', { class: 'ev ' + e.c + (!first && !seen.has(e.k) ? ' fresh' : '') }, h('span', { class: 'mute' }, hhmmss(e.t) + '  '), e.text)) : [h('div', { class: 'mute' }, 'No hand-offs yet. Start a mission and watch it here.')]));
+    feed.replaceChildren(...(evs.length ? evs.map(e => h('div', { class: 'ev ' + e.c + (!first && !seen.has(e.k) ? ' fresh' : '') }, h('span', { class: 'mute' }, hhmmss(e.t) + '  '), e.text)) : [h('div', { class: 'mute' }, 'Nothing is running and there are no hand-offs yet. Anything an agent does, a chat, a scheduled job or a mission, shows up here.')]));
     evs.forEach(e => seen.add(e.k)); first = false;
   }, 2000);
 });
