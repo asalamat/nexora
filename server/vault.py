@@ -58,7 +58,7 @@ def _folders():
     try:
         for a in sorted(p for p in VAULT.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in HIDDEN_TOP):
             out.append(a.name)
-            out += [a.name + "/" + b.name for b in sorted(a.iterdir()) if b.is_dir() and not b.name.startswith(".")]
+            out += [a.name + "/" + b.name for b in sorted(a.iterdir()) if b.is_dir() and not b.name.startswith(".") and b.name not in HIDDEN_TOP]
     except OSError:
         pass
     return out
