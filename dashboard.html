@@ -649,6 +649,59 @@ page('evidence', 'Evidence', root => {
   load().catch(fail);
 });
 
+page('cases', 'Case files', root => {
+  let list = [], sel = localStorage.getItem('nx.cases.sel') || '', cur = null, q = '', dirty = false;
+  const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' });
+  const search = h('input', { type: 'search', placeholder: 'Search case files', 'aria-label': 'Search case files', oninput: () => { q = search.value.toLowerCase(); drawList(); } });
+  const guard = () => !dirty || confirm('You have unsaved changes. Leave them?');
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Case files'), h('p', { class: 'sub' }, 'Everything on each matter in one place: the case summary, notes, interviews and drafts you can edit or add to, and the evidence held for it.')),
+    h('div', { class: 'sp' }), h('button', { class: 'btn pri', onclick: () => newCase() }, 'New case file')),
+    h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, listEl), view));
+
+  function drawList() {
+    const shown = list.filter(c => !q || (c.matter + ' ' + c.title).toLowerCase().includes(q));
+    listEl.replaceChildren(...(shown.length ? shown.map(c => h('button', { 'aria-pressed': String(c.matter === sel), onclick: () => guard() && open(c.matter) },
+      h('span', {}, h('strong', {}, c.matter), h('div', { class: 'mute', style: 'font-size:12px' }, (c.title.replace(/^Case:\s*/, '') || (c.has_case ? '' : 'no CASE.md yet')) + ' · ' + c.files + ' files · ' + c.evidence + ' evidence')))) : [h('div', { class: 'mute' }, 'No case files yet.')]));
+  }
+  async function load() { list = (await api('/cases')).cases; drawList(); }
+  function newCase() {
+    const dlg = h('dialog'), m = h('input', { placeholder: 'Matter reference, e.g. SMITH-2026-01', 'aria-label': 'Matter reference' }), t = h('input', { placeholder: 'Title, e.g. R. vs. SMITH', 'aria-label': 'Title' }), cl = h('input', { placeholder: 'Client name', 'aria-label': 'Client name' });
+    dlg.append(h('h2', {}, 'New case file'), h('p', { class: 'mute' }, 'Creates the folder and a CASE.md to fill in. Use the same reference on the Evidence page.'), h('label', {}, 'Matter reference'), m, h('label', {}, 'Title'), t, h('label', {}, 'Client'), cl,
+      h('div', { class: 'row', style: 'margin-top:12px' }, h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'),
+        h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { const r = await api('/cases/create', { matter: m.value.trim(), title: t.value, client: cl.value }); dlg.close(); await load(); await open(r.matter); }) }, 'Create')));
+    dlg.addEventListener('close', () => dlg.remove()); document.body.append(dlg); dlg.showModal();
+  }
+  async function open(matter, path) {
+    sel = matter; localStorage.setItem('nx.cases.sel', matter); dirty = false; drawList();
+    const d = await api('/cases/get?matter=' + encodeURIComponent(matter));
+    const first = path || (d.files.some(f => f.path === 'CASE.md') ? 'CASE.md' : (d.files.find(f => f.text) || {}).path);
+    const ed = h('div', { class: 'card col' });
+    const files = h('div', { class: 'row' }, ...d.files.map(f => h('button', { class: 'btn' + (f.path === first ? ' pri' : ''), title: f.size + ' bytes · ' + fmtT(f.mtime), onclick: () => f.text ? guard() && open(matter, f.path) : toast(f.path + ' is not a text file: open it from the Files page', true) }, f.path + (f.text ? '' : ' 🔒'))),
+      h('button', { class: 'btn', onclick: () => guard() && addFile(matter) }, '+ New note'));
+    async function showFile() {
+      if (!first) return ed.replaceChildren(h('div', { class: 'mute' }, 'No notes yet. Use "+ New note" to start this case file.'));
+      const f = await api('/cases/file?matter=' + encodeURIComponent(matter) + '&path=' + encodeURIComponent(first)), ta = h('textarea', { rows: 24, value: f.text, 'aria-label': first, style: 'width:100%;font-family:monospace', oninput: () => { dirty = true; st.textContent = 'unsaved changes'; } }), st = h('span', { class: 'mute' }, 'saved ' + fmtT(f.mtime));
+      let mt = f.mtime;
+      ed.replaceChildren(h('div', { class: 'row' }, h('h3', {}, first), h('div', { class: 'sp' }), st,
+        h('button', { class: 'btn pri', onclick: e => act(e.target, async () => { const r = await api('/cases/save', { matter, path: first, text: ta.value, expect_mtime: mt }); mt = r.mtime; dirty = false; st.textContent = 'saved ' + fmtT(mt); await load(); }, 'Saved') }, 'Save')), ta,
+        h('div', { class: 'mute' }, 'Each save keeps the previous version in ' + d.folder + '/.history.'));
+    }
+    const ev = d.evidence.length ? h('div', { class: 'col' }, d.evidence.map(i => h('div', { class: 'row' }, h('b', { style: 'min-width:70px' }, i.ref), h('div', { style: 'flex:1' }, i.name + ' · ' + (i.description || 'no description'), h('div', { class: 'mute' }, 'From ' + i.source + ' · ' + fmtT(i.received_at) + (i.status !== 'held' ? ' · ' + i.status : ''))), h('a', { class: 'btn', href: '/api/evidence/file?ref=' + i.ref }, 'Download')))) : h('div', { class: 'mute' }, 'No evidence held for this case.');
+    view.replaceChildren(h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h2', {}, matter), h('div', { class: 'sp' }), h('a', { class: 'btn', href: '#evidence', onclick: () => localStorage.setItem('nx.evidence.matter', matter) }, 'Upload evidence'), h('a', { class: 'btn', href: '#missions' }, 'Missions')), h('div', { class: 'mute' }, d.folder), files),
+      ed,
+      h('div', { class: 'card col' }, h('h3', {}, 'Evidence (' + d.evidence.length + ')'), h('div', { class: 'mute' }, 'Kept read-only with fingerprints. Add to it on the Evidence page.'), ev),
+      h('div', { class: 'card col' }, h('h3', {}, 'Work on this case'), d.missions.length ? h('div', { class: 'col' }, d.missions.map(m => h('div', {}, h('b', {}, m.id), ' · ' + m.name + ' · ', pill(m.status === 'delivered' ? 'ok' : 'pending', m.status)))) : h('div', { class: 'mute' }, 'No missions yet. Start one from the Evidence page.')));
+    await showFile();
+  }
+  function addFile(matter) {
+    const n = prompt('Name of the new note (e.g. Client-call-notes.md)'); if (!n) return;
+    const name = /\.(md|txt)$/i.test(n.trim()) ? n.trim() : n.trim() + '.md';
+    act(null, async () => { await api('/cases/save', { matter, path: name, text: '# ' + name.replace(/\.(md|txt)$/i, '') + '\n\n', new: true }); await load(); await open(matter, name); });
+  }
+  load().then(() => sel && list.some(c => c.matter === sel) ? open(sel) : view.append(empty('Pick a case file, or create one.'))).catch(fail);
+  poll(load, 20000);
+});
+
 page('customers', 'Customers', root => {
   let list = [], sel = null, q = '', st = '';
   const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' }), dlg = h('dialog');
