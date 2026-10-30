@@ -153,6 +153,19 @@ class MailTest(unittest.TestCase):
             firmail.send("D1", good)
         self.assertEqual(self.sent, [])
 
+    def test_pending_list_hides_secrets_and_cancel_works(self):
+        firmail.draft("a@b.com", "Subject", "Body", "M-1")
+        p = firmail.pending()
+        self.assertEqual([(x["id"], x["to"], x["matter"]) for x in p], [("D1", "a@b.com", "M-1")])
+        self.assertNotIn(self.code(), json.dumps(p))
+        self.assertFalse(any("code" in k for k in p[0]))
+        firmail.cancel("d1")
+        self.assertEqual(firmail.pending(), [])
+        with self.assertRaises(ValueError):
+            firmail.send("D1", self.code())
+        with self.assertRaises(ValueError):
+            firmail.cancel("D1")
+
     def test_expiry_and_validation(self):
         firmail.draft("a@b.com", "Subject", "Body")
         d = json.loads(firmail.DRAFTS.read_text())

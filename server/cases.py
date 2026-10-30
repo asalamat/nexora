@@ -349,3 +349,42 @@ def register(route, ApiError):
         if not p.is_file() or p.stat().st_size > MAX_TEXT:
             raise ApiError(404, "No such file, or too large")
         return {"rel": rel, "text": p.read_text(encoding="utf-8", errors="replace"), "mtime": p.stat().st_mtime}
+
+    @route("GET", "/api/cases/overview")
+    def overview(req, query, body):
+        """The firm at a glance for the Cockpit: cases, newest files, emails waiting for approval, work on the board."""
+        import firmail
+        items = _everything()
+        items.sort(key=lambda e: e["mtime"], reverse=True)
+        matters = {e["scope"] for e in items if e["case"]}
+        try:
+            matters |= {r["matter"] for r in store.query("SELECT DISTINCT matter FROM evidence_items")}
+        except Exception:
+            pass
+        day_ago = time.time() - 86400
+        board = {}
+        try:
+            k = sqlite3.connect("file:%s?mode=ro" % (roster.HERMES / "kanban.db"), uri=True, timeout=5)
+            try:
+                board = dict(k.execute("SELECT status, COUNT(*) FROM tasks WHERE status NOT IN ('archived','done') GROUP BY status").fetchall())
+            finally:
+                k.close()
+        except sqlite3.Error:
+            pass
+        try:
+            running = store.query("SELECT id, name, status FROM missions WHERE status IN ('planning','awaiting_approval','running') ORDER BY num DESC LIMIT 5")
+        except Exception:
+            running = []
+        return {"cases": len(matters), "files": len(items), "files_24h": sum(1 for e in items if e["mtime"] > day_ago),
+                "newest": [{k: e.get(k) for k in ("scope", "path", "rel", "mtime", "created_by", "case")} for e in items[:6]],
+                "drafts": firmail.pending(), "board": board, "missions": running}
+
+    @route("POST", "/api/cases/draft/cancel")
+    def draft_cancel(req, query, body):
+        import firmail
+        try:
+            msg = firmail.cancel(body.get("id"))
+        except ValueError as e:
+            raise ApiError(404, str(e))
+        store.audit("operator", "mail.draft.cancel", {"id": str(body.get("id"))})
+        return {"message": msg}

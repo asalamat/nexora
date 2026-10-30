@@ -185,3 +185,20 @@ def send(draft_id, code):
     del d[str(draft_id).strip().upper()]
     _save(d)
     return _send(x["to"], x["subject"], x["body"], "operator (Telegram code)", x["matter"], x["cc"])
+
+
+def pending():
+    """Drafts waiting for the operator: what, to whom, how old. Never the code or its hash."""
+    now = time.time()
+    return sorted(({"id": k, "to": v["to"], "subject": v["subject"], "matter": v["matter"], "age_s": int(now - v["at"]), "tries": v["tries"]}
+                   for k, v in _load().items() if now - v["at"] < EXPIRES), key=lambda x: x["age_s"])
+
+
+def cancel(draft_id):
+    d = _load()
+    k = str(draft_id).strip().upper()
+    if k not in d:
+        raise ValueError("No such draft")
+    del d[k]
+    _save(d)
+    return "Draft %s cancelled" % k

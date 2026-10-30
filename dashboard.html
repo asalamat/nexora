@@ -230,7 +230,8 @@ const page = (id, label, fn) => PAGES.push({ id, label, fn });
 
 page('cockpit', 'Cockpit', root => {
   const hello = h('h1'), tiles = h('div', { class: 'tiles' }), meters = h('div', { class: 'card col' }), cards = h('div', { class: 'grid' }), ticker = h('div', { class: 'card' });
-  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), tiles, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
+  const firm = h('div', { class: 'two', style: 'margin-bottom:14px' });
+  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
   poll(async () => {
     await loadAgents(); const f = S.fleet, g = f.gateway || {};
     const hr = new Date().toLocaleString([], { timeZone: tzOf(), hour: 'numeric', hour12: false }) * 1;
@@ -249,6 +250,23 @@ page('cockpit', 'Cockpit', root => {
       h('h3', { style: 'margin-top:12px' }, 'Hand-offs'), ...(f.handoffs_recent || []).slice(0, 5).map(x => h('div', {}, h('span', { class: 'chip' }, x.from), ' → ', h('span', { class: 'chip' }, x.to), ' ', h('span', { class: 'mute' }, x.title))),
       !(f.handoffs_recent || []).length ? h('div', { class: 'mute' }, 'No hand-offs yet.') : null].filter(Boolean));
   }, 5000);
+  poll(async () => {   // the firm at a glance: cases and files, emails waiting for approval, work on the board
+    let o; try { o = await api('/cases/overview'); } catch (e) { return firm.replaceChildren(); }
+    if (!o.cases && !o.files && !o.drafts.length) return firm.replaceChildren();
+    const nb = Object.entries(o.board).map(([k, n]) => n + ' ' + k.replace(/_/g, ' ')).join(' · ');
+    firm.replaceChildren(
+      h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h3', {}, 'Cases and files'), h('div', { class: 'sp' }), h('a', { class: 'btn', href: '#cases', onclick: () => localStorage.setItem('nx.cases.mode', 'all') }, 'All files')),
+        h('div', { class: 'mute' }, o.cases + ' cases · ' + o.files + ' files · ' + o.files_24h + ' changed in the last 24 h'),
+        ...o.newest.map(e => h('div', { class: 'row' }, h('a', { href: '#cases', onclick: () => { localStorage.setItem('nx.cases.mode', e.case ? 'case' : 'all'); if (e.case) localStorage.setItem('nx.cases.sel', e.scope); }, style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, e.path), h('span', { class: 'chip' }, e.scope), h('span', { class: 'mute' }, (e.created_by ? e.created_by + ' · ' : '') + ago(e.mtime))))),
+      h('div', { class: 'col' },
+        h('div', { class: 'card col' }, h('h3', {}, 'Emails waiting for your approval' + (o.drafts.length ? ' (' + o.drafts.length + ')' : '')),
+          ...(o.drafts.length ? o.drafts.map(d => h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, h('b', {}, d.id + ' · ' + d.subject), h('div', { class: 'mute' }, 'to ' + d.to + (d.matter ? ' · ' + d.matter : '') + ' · asked ' + fmtDur(d.age_s) + ' ago')),
+            h('button', { class: 'btn bad', onclick: e => confirm('Cancel draft ' + d.id + '? It will not be sent.') && act(e.target, async () => { await api('/cases/draft/cancel', { id: d.id }); }, 'Cancelled') }, 'Cancel'))) : [h('div', { class: 'mute' }, 'Nothing is waiting.')]),
+          o.drafts.length ? h('div', { class: 'mute' }, 'To send one, tell the Lead on Telegram: send <id> with code <the code it sent you>.') : null),
+        h('div', { class: 'card col' }, h('h3', {}, 'Work on the board'), h('div', { class: 'mute' }, nb || 'No open cards.'),
+          ...o.missions.map(m => h('div', { class: 'row' }, h('b', {}, m.id), h('span', {}, m.name), pill(m.status === 'running' ? 'ok' : 'pending', m.status))),
+          h('a', { class: 'btn', href: '#flow' }, 'Open Flow'))));
+  }, 15000);
   poll(async () => {
     const d = await api('/health'), dg = d.diagnostics;
     meters.replaceChildren(h('div', { class: 'row' }, h('h3', {}, 'This machine'), h('div', { class: 'sp' }), pill(dg.status === 'needs a look' ? 'needs' : dg.status, dg.status), h('span', { class: 'mute' }, dg.passed + '/' + dg.checks + ' checks')),
