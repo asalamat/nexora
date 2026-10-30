@@ -654,9 +654,61 @@ page('cases', 'Case files', root => {
   const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' });
   const search = h('input', { type: 'search', placeholder: 'Search case files', 'aria-label': 'Search case files', oninput: () => { q = search.value.toLowerCase(); drawList(); } });
   const guard = () => !dirty || confirm('You have unsaved changes. Leave them?');
-  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Case files'), h('p', { class: 'sub' }, 'Everything on each matter in one place: the case summary, notes, interviews and drafts you can edit or add to, and the evidence held for it.')),
-    h('div', { class: 'sp' }), h('button', { class: 'btn pri', onclick: () => newCase() }, 'New case file')),
-    h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, listEl), view));
+  let mode = localStorage.getItem('nx.cases.mode') === 'all' ? 'all' : 'case';
+  const byCase = h('div', { class: 'two', style: 'grid-template-columns:300px 1fr' }, h('div', { class: 'card col' }, search, listEl), view), allEl = h('div', { class: 'col' });
+  const tabs = [['case', 'By case'], ['all', 'All files · newest first']].map(([m, label]) => h('button', { class: 'btn', onclick: () => setMode(m) }, label));
+  function setMode(m) {
+    if (m !== mode && !guard()) return;
+    mode = m; localStorage.setItem('nx.cases.mode', m);
+    tabs.forEach((b, i) => { const on = (i === 0) === (m === 'case'); b.classList.toggle('pri', on); b.setAttribute('aria-pressed', String(on)); });
+    byCase.style.display = m === 'case' ? '' : 'none'; allEl.style.display = m === 'all' ? '' : 'none';
+    if (m === 'all') loadAll(true).catch(fail);
+  }
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Case files'), h('p', { class: 'sub' }, 'Everything the firm writes, by case or all in one list. Edit, add to, or find any file.')),
+    h('div', { class: 'sp' }), h('div', { class: 'row' }, ...tabs), h('button', { class: 'btn pri', onclick: () => newCase() }, 'New case file')), byCase, allEl);
+
+  // ---- all files: server-side filter and paging, newest first, so it stays quick with many clients ----
+  const F = { q: '', scope: '', agent: 'all', content: false }, PAGE = 50;
+  let shown = [], total = 0, facets = { scopes: {}, agents: {} }, tq = 0;
+  const qIn = h('input', { type: 'search', placeholder: 'Find a file, a case or an agent', 'aria-label': 'Search all files', style: 'flex:1;min-width:220px', oninput: () => { F.q = qIn.value; clearTimeout(tq); tq = setTimeout(() => loadAll(true).catch(fail), 250); } });
+  const contentCk = h('input', { type: 'checkbox', 'aria-label': 'Also search inside the files', onchange: () => { F.content = contentCk.checked; if (F.q) loadAll(true).catch(fail); } });
+  const scopeSel = h('select', { 'aria-label': 'Case', onchange: () => { F.scope = scopeSel.value; loadAll(true).catch(fail); } }), agentSel = h('select', { 'aria-label': 'Created by', onchange: () => { F.agent = agentSel.value; loadAll(true).catch(fail); } });
+  const countEl = h('div', { class: 'mute' }), listAll = h('div', { class: 'col' }), moreBtn = h('button', { class: 'btn', onclick: () => loadAll(false).catch(fail) }, 'Show more');
+  allEl.append(h('div', { class: 'card col' }, h('div', { class: 'row' }, qIn, h('label', { class: 'row mute' }, contentCk, 'search inside files'), scopeSel, agentSel, h('button', { class: 'btn', onclick: () => loadAll(true).catch(fail) }, 'Refresh')), countEl),
+    h('div', { class: 'card col' }, listAll, h('div', { class: 'row' }, moreBtn)));
+  const day = t => { const d = new Date(t * 1000), n = new Date(), k = x => x.toLocaleDateString([], { timeZone: tzOf() }), y = new Date(n - 864e5); return k(d) === k(n) ? 'Today' : k(d) === k(y) ? 'Yesterday' : d.toLocaleDateString([], { timeZone: tzOf(), weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' }); };
+  const kb = n => n < 1024 ? n + ' B' : n < 1048576 ? Math.ceil(n / 1024) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
+  function openAny(e) {
+    if (e.case && e.text) { setMode('case'); return open(e.scope, e.path).catch(fail); }
+    if (!e.text) return toast(e.path + ' is not a text file: download it from the Files page', true);
+    api('/cases/note?rel=' + encodeURIComponent(e.rel)).then(r => {
+      const dlg = h('dialog', { style: 'max-width:900px;width:92vw' }, h('div', { class: 'row' }, h('h3', {}, e.rel), h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => dlg.close() }, 'Close')),
+        h('div', { class: 'mute' }, 'Read-only here. Saved ' + fmtT(r.mtime)), h('pre', { style: 'white-space:pre-wrap;max-height:65vh;overflow:auto' }, r.text));
+      dlg.addEventListener('close', () => dlg.remove()); document.body.append(dlg); dlg.showModal();
+    }).catch(fail);
+  }
+  function drawAll() {
+    const out = []; let last = '';
+    shown.forEach(e => {
+      const g = day(e.mtime); if (g !== last) { out.push(h('div', { class: 'mute', style: 'margin-top:10px;font-weight:600' }, g)); last = g; }
+      out.push(h('div', { class: 'row', style: 'padding:6px 0;border-bottom:1px solid var(--line);cursor:pointer', onclick: () => openAny(e), title: e.rel },
+        h('div', { style: 'flex:1;min-width:200px' }, h('b', {}, e.path), h('div', { class: 'mute', style: 'font-size:12px' }, (e.created_by ? 'by ' + e.created_by : e.scope === 'Missions' ? 'mission report' : e.scope === 'Firm' ? 'firm note' : 'author not recorded') + (e.editors && e.editors.length > 1 ? ' · edited by ' + e.editors.filter(x => x !== e.created_by).join(', ') : ''))),
+        h('button', { class: 'btn', title: 'Show only ' + e.scope, onclick: ev => { ev.stopPropagation(); scopeSel.value = F.scope = e.scope; loadAll(true).catch(fail); } }, e.scope),
+        h('span', { class: 'mute', style: 'min-width:150px;text-align:right', title: fmtT(e.mtime) }, ago(e.mtime) + ' · ' + kb(e.size))));
+    });
+    listAll.replaceChildren(...(out.length ? out : [h('div', { class: 'mute' }, F.q || F.scope || F.agent !== 'all' ? 'Nothing matches. Clear the search or the filters.' : 'No files yet.')]));
+    countEl.textContent = total + ' file' + (total === 1 ? '' : 's') + (shown.length < total ? ' · showing the newest ' + shown.length : '');
+    moreBtn.style.display = shown.length < total ? '' : 'none';
+  }
+  async function loadAll(reset) {
+    const off = reset ? 0 : shown.length, keep = reset ? Math.max(PAGE, shown.length) : PAGE;
+    const r = await api('/cases/files?limit=' + keep + '&offset=' + off + '&q=' + encodeURIComponent(F.q) + '&scope=' + encodeURIComponent(F.scope) + '&agent=' + encodeURIComponent(F.agent) + (F.content ? '&content=1' : ''));
+    shown = reset ? r.items : shown.concat(r.items); total = r.total; facets = r;
+    const sc = Object.entries(r.scopes).sort((a, b) => a[0].localeCompare(b[0], undefined, { sensitivity: 'base' })), ag = Object.entries(r.agents).sort((a, b) => (a[0] === '') - (b[0] === '') || a[0].localeCompare(b[0]));
+    scopeSel.replaceChildren(h('option', { value: '' }, 'All cases and folders'), ...sc.map(([k, n]) => h('option', { value: k, selected: k === F.scope }, k + ' (' + n + ')')));
+    agentSel.replaceChildren(h('option', { value: 'all' }, 'Anyone'), ...ag.map(([k, n]) => h('option', { value: k, selected: k === F.agent }, (k || 'Author not recorded') + ' (' + n + ')')));
+    drawAll();
+  }
 
   function drawList() {
     const shown = list.filter(c => !q || (c.matter + ' ' + c.title).toLowerCase().includes(q));
@@ -705,7 +757,8 @@ page('cases', 'Case files', root => {
     act(null, async () => { await api('/cases/save', { matter, path: name, text: '# ' + name.replace(/\.(md|txt)$/i, '') + '\n\n', new: true }); await load(); await open(matter, name); });
   }
   load().then(() => sel && list.some(c => c.matter === sel) ? open(sel) : view.append(empty('Pick a case file, or create one.'))).catch(fail);
-  poll(load, 20000);
+  setMode(mode);
+  poll(async () => { await load(); if (mode === 'all' && !F.q) await loadAll(true); }, 20000);
 });
 
 page('customers', 'Customers', root => {

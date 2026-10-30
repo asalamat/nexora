@@ -115,11 +115,16 @@ def _writes(raw, root):
     return [p[len(root) + 1:] for p in out]
 
 
-def _authors(matter):
-    """{relative path: {"created_by", "created_at", "last_by", "last_at", "editors"}} from what each agent's own session
-    record says it wrote into the case folder, plus the dashboard's own saves. Agents' names, not codes."""
-    root = str(MATTERS / matter)
-    marks = []  # (time, who, path)
+_AUTH = {"at": 0, "v": {}}
+
+
+def _authors_all():
+    """{"<matter>/<path>": {"created_by", "created_at", "last_by", "last_at", "editors"}} for every case, from what each agent's
+    own session record says it wrote into a case folder plus the dashboard's own saves. One pass over the agents, cached briefly."""
+    if time.time() - _AUTH["at"] < 15:
+        return _AUTH["v"]
+    root = str(MATTERS)
+    marks = []  # (time, who, "<matter>/<path>")
     try:
         agents = roster.roster()["agents"]
     except Exception:
@@ -131,8 +136,7 @@ def _authors(matter):
         try:
             c = roster._ro(db)
             try:
-                rows = c.execute("SELECT tool_calls, timestamp FROM messages WHERE role='assistant' AND tool_calls LIKE ? ORDER BY timestamp",
-                                 ("%Matters/" + matter + "%",)).fetchall()
+                rows = c.execute("SELECT tool_calls, timestamp FROM messages WHERE role='assistant' AND tool_calls LIKE '%Matters/%' ORDER BY timestamp").fetchall()
             finally:
                 c.close()
         except sqlite3.Error:
@@ -145,8 +149,8 @@ def _authors(matter):
                 d = json.loads(r["detail"] or "{}")
             except ValueError:
                 continue
-            if d.get("matter") == matter:
-                marks.append((r["at"], "You (dashboard)", d.get("path") or "CASE.md"))
+            if d.get("matter"):
+                marks.append((r["at"], "You (dashboard)", d["matter"] + "/" + (d.get("path") or "CASE.md")))
     except Exception:
         pass
     out = {}
@@ -155,6 +159,48 @@ def _authors(matter):
         e["last_by"], e["last_at"] = who, ts
         if who not in e["editors"]:
             e["editors"].append(who)
+    _AUTH["at"], _AUTH["v"] = time.time(), out
+    return out
+
+
+def _authors(matter):
+    pre = matter + "/"
+    return {k[len(pre):]: v for k, v in _authors_all().items() if k.startswith(pre)}
+
+
+NOTES = company.LazyPath("vault") / "NEXORA"
+_SKIP_TOP = {"Evidence"}  # read-only with its own page and custody log
+
+
+def _everything():
+    """Every file the firm keeps under NEXORA/ (evidence aside), as dicts: scope is the case reference, 'Missions' or 'Firm'."""
+    who = _authors_all()
+    out = []
+    for root, dirs, names in os.walk(NOTES):
+        rel_root = os.path.relpath(root, NOTES)
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not (rel_root == "." and x in _SKIP_TOP)]
+        for n in names:
+            if n.startswith("."):
+                continue
+            p = os.path.join(root, n)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            rel = os.path.relpath(p, NOTES).replace(os.sep, "/")
+            parts = rel.split("/")
+            if parts[0] == "Matters" and len(parts) > 2:
+                scope, path = parts[1], "/".join(parts[2:])
+            elif parts[0] == "Missions":
+                scope, path = "Missions", "/".join(parts[1:])
+            else:
+                scope, path = "Firm", rel
+            e = {"scope": scope, "path": path, "rel": rel, "size": st.st_size, "mtime": st.st_mtime,
+                 "text": os.path.splitext(n)[1].lower() in TEXT_EXT, "case": scope not in ("Missions", "Firm")}
+            e.update(who.get(scope + "/" + path, {}) if e["case"] else {})
+            out.append(e)
+            if len(out) >= 20000:
+                return out
     return out
 
 
@@ -258,3 +304,48 @@ def register(route, ApiError):
         os.replace(tmp, p)
         store.audit("operator", "case.save", {"matter": d.name, "path": str(body.get("path"))})
         return {"path": str(body.get("path")).strip("/"), "mtime": p.stat().st_mtime}
+
+    @route("GET", "/api/cases/files")
+    def files(req, query, body):
+        """Every file, newest first, filtered and paged on the server so it stays quick as the firm gains clients."""
+        try:
+            offset = max(0, int(query.get("offset", 0)))
+            limit = max(1, min(200, int(query.get("limit", 50))))
+        except ValueError:
+            raise ApiError(400, "offset and limit must be numbers")
+        items = _everything()
+        facets = {"scopes": {}, "agents": {}}
+        for e in items:
+            facets["scopes"][e["scope"]] = facets["scopes"].get(e["scope"], 0) + 1
+            facets["agents"][e.get("created_by") or ""] = facets["agents"].get(e.get("created_by") or "", 0) + 1
+        scope, agent = query.get("scope") or "", query.get("agent")
+        q = (query.get("q") or "").strip().lower()
+        if scope:
+            items = [e for e in items if e["scope"] == scope]
+        if agent is not None and agent != "all":
+            items = [e for e in items if (e.get("created_by") or "") == agent]
+        if q:
+            def hit(e):
+                if q in (e["scope"] + " " + e["path"] + " " + (e.get("created_by") or "")).lower():
+                    return True
+                if query.get("content") == "1" and e["text"] and e["size"] <= MAX_TEXT:
+                    try:
+                        return q in (NOTES / e["rel"]).read_text(encoding="utf-8", errors="replace").lower()
+                    except OSError:
+                        return False
+                return False
+            items = [e for e in items if hit(e)]
+        items.sort(key=lambda e: e["mtime"], reverse=True)
+        return {"total": len(items), "items": items[offset:offset + limit], "scopes": facets["scopes"], "agents": facets["agents"], "now": time.time()}
+
+    @route("GET", "/api/cases/note")
+    def note(req, query, body):
+        """Read-only text of any non-evidence file under NEXORA/ (mission reports, the firm's own notes)."""
+        rel = str(query.get("rel") or "").strip().strip("/")
+        parts = rel.split("/")
+        if not rel or any(not p or p.startswith(".") for p in parts) or parts[0] in _SKIP_TOP or os.path.splitext(parts[-1])[1].lower() not in TEXT_EXT:
+            raise ApiError(400, "That file cannot be shown here")
+        p = NOTES.joinpath(*parts)
+        if not p.is_file() or p.stat().st_size > MAX_TEXT:
+            raise ApiError(404, "No such file, or too large")
+        return {"rel": rel, "text": p.read_text(encoding="utf-8", errors="replace"), "mtime": p.stat().st_mtime}
