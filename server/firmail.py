@@ -1,0 +1,187 @@
+"""The law firm's Yahoo mailbox: list, read and send. Used by the mail tools the agents call and by bin/yahoo-mail.py.
+
+The login is read from ~/.config/himalaya/yahoo.pass and never printed. Sending needs a named approver, is logged
+to the vault (NEXORA/Email-log.md) and is copied to Yahoo's Sent folder.
+"""
+import email
+import email.header
+import imaplib
+import os
+import pathlib
+import json
+import re
+import secrets
+import smtplib
+import urllib.parse
+import urllib.request
+import time
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
+
+USER = "a_salamat@yahoo.com"
+_PASS = pathlib.Path.home() / ".config/himalaya/yahoo.pass"
+LOG = pathlib.Path(os.environ.get("NEXORA_MAIL_LOG") or pathlib.Path.home() / "nexora-companies/lawfirm/vault/NEXORA/Email-log.md")
+ADDR = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+
+
+def _pw():
+    return _PASS.read_text().strip()
+
+
+def _imap():
+    i = imaplib.IMAP4_SSL("imap.mail.yahoo.com", 993, timeout=30)
+    i.login(USER, _pw())
+    return i
+
+
+def _dec(v):
+    return str(email.header.make_header(email.header.decode_header(v or "")))
+
+
+def inbox(n=10, folder="INBOX"):
+    """Newest n messages, one per line: id | date | from | subject."""
+    n = max(1, min(int(n), 50))
+    i = _imap()
+    try:
+        i.select(folder, readonly=True)
+        ids = i.search(None, "ALL")[1][0].split()[-n:]
+        out = []
+        for mid in reversed(ids):
+            raw = i.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])")[1][0][1].decode("utf-8", "replace")
+            m = email.message_from_string(raw)
+            out.append("%s | %s | %s | %s" % (mid.decode(), _dec(m["Date"])[:25], _dec(m["From"])[:45], _dec(m["Subject"])[:80]))
+        return "\n".join(out) or "The folder is empty."
+    finally:
+        i.logout()
+
+
+def read(mid, folder="INBOX"):
+    if not re.fullmatch(r"\d{1,9}", str(mid)):
+        raise ValueError("id must be the number shown by inbox")
+    i = _imap()
+    try:
+        i.select(folder, readonly=True)
+        m = email.message_from_bytes(i.fetch(str(mid), "(BODY.PEEK[])")[1][0][1])
+        part = m.get_body(preferencelist=("plain", "html"))
+        body = part.get_content() if part else "(no text part)"
+        atts = [p.get_filename() for p in m.iter_attachments() if p.get_filename()]
+        return "From: %s\nTo: %s\nDate: %s\nSubject: %s\n%s\n%s" % (_dec(m["From"]), _dec(m["To"]), m["Date"], _dec(m["Subject"]),
+                                                                 ("Attachments: " + ", ".join(atts) + "\n") if atts else "", body[:8000])
+    finally:
+        i.logout()
+
+
+def _send(to, subject, body, approved_by, matter="", cc=""):
+    if not str(approved_by or "").strip():
+        raise ValueError("approved_by must name the person who approved this email")
+    if not ADDR.match(str(to or "").strip()):
+        raise ValueError("to must be exactly one email address")
+    if cc and not ADDR.match(cc.strip()):
+        raise ValueError("cc must be exactly one email address")
+    if not str(subject or "").strip() or not str(body or "").strip():
+        raise ValueError("subject and body are required")
+    to = to.strip()
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = USER, to, str(subject).strip()
+    m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid(domain="yahoo.com")
+    if cc:
+        m["Cc"] = cc.strip()
+    m.set_content(str(body).replace("\\n", "\n"))
+    with smtplib.SMTP_SSL("smtp.mail.yahoo.com", 465, timeout=30) as s:
+        s.login(USER, _pw())
+        s.send_message(m)
+    note = ""
+    try:  # Yahoo does not file SMTP sends in Sent by itself
+        i = _imap()
+        try:
+            i.append("Sent", "\\Seen", imaplib.Time2Internaldate(time.time()), m.as_bytes())
+        finally:
+            i.logout()
+    except Exception as e:
+        note = " (not copied to the Sent folder: %s)" % e
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write("- %s · to %s%s · \"%s\" · matter %s · approved by %s\n" % (time.strftime("%Y-%m-%d %H:%M"), to, " cc " + cc if cc else "",
+                str(subject).strip()[:100], matter or "-", approved_by))
+    return "Sent to " + to + note
+
+
+# ---- approval: a draft waits for a one-time code that only reaches the operator, on Telegram ----
+DRAFTS = pathlib.Path(os.environ.get("NEXORA_MAIL_DRAFTS") or pathlib.Path.home() / "nexora-companies/lawfirm/mail-drafts.json")
+ENV = pathlib.Path(os.environ.get("NEXORA_MAIL_ENV") or pathlib.Path.home() / "nexora-companies/lawfirm/hermes/.env")
+EXPIRES = 24 * 3600
+MAX_TRIES = 3
+
+
+def _env(key):
+    for line in ENV.read_text().splitlines():
+        if line.startswith(key + "="):
+            return line.split("=", 1)[1].strip().strip("\"'")
+    return ""
+
+
+def _load():
+    try:
+        return json.loads(DRAFTS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(d):
+    DRAFTS.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DRAFTS.with_name(DRAFTS.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f)
+    os.replace(tmp, DRAFTS)
+
+
+def _telegram(text):
+    token, chat = _env("TELEGRAM_BOT_TOKEN"), _env("TELEGRAM_ALLOWED_USERS").split(",")[0].strip()
+    if not token or not chat:
+        raise RuntimeError("Telegram is not set up for the law firm, so the operator cannot be asked to approve")
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000]}).encode()
+    with urllib.request.urlopen(urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % token, data=data), timeout=20) as r:
+        if r.status != 200:
+            raise RuntimeError("Telegram refused the message")
+
+
+def _hash(code):
+    import hashlib
+    return hashlib.sha256(("nexora-mail:" + str(code).strip()).encode()).hexdigest()
+
+
+def draft(to, subject, body, matter="", cc=""):
+    """Park an email and ask the operator on Telegram. The code goes only to the operator, never back to the caller."""
+    if not ADDR.match(str(to or "").strip()):
+        raise ValueError("to must be exactly one email address")
+    if cc and not ADDR.match(cc.strip()):
+        raise ValueError("cc must be exactly one email address")
+    if not str(subject or "").strip() or not str(body or "").strip():
+        raise ValueError("subject and body are required")
+    d = {k: v for k, v in _load().items() if time.time() - v["at"] < EXPIRES}
+    did = "D%d" % (1 + max([int(k[1:]) for k in d] + [0]))
+    code = "%06d" % secrets.randbelow(10 ** 6)
+    d[did] = {"to": to.strip(), "subject": str(subject).strip(), "body": str(body).replace("\\n", "\n"), "matter": matter or "", "cc": cc or "",
+              "code_hash": _hash(code), "tries": 0, "at": time.time()}
+    _save(d)
+    _telegram("EMAIL FOR YOUR APPROVAL (%s)\nFrom: %s\nTo: %s%s\nSubject: %s\nMatter: %s\n\n%s\n\n"
+              "To send it, tell the Lead: send %s with code %s\nTo stop it, ignore this or say cancel %s." %
+              (did, USER, to.strip(), "\nCc: " + cc if cc else "", d[did]["subject"], matter or "-", d[did]["body"][:2500], did, code, did))
+    return "Draft %s is waiting. The operator has been sent the full text on Telegram with a code. Do not send it yourself: ask the operator to reply with the code, then call mail_send with the draft id and that code." % did
+
+
+def send(draft_id, code):
+    d = _load()
+    x = d.get(str(draft_id).strip().upper())
+    if not x or time.time() - x["at"] > EXPIRES:
+        raise ValueError("No such draft, or it has expired. Make a new draft.")
+    if x["tries"] >= MAX_TRIES:
+        raise ValueError("Too many wrong codes: this draft is locked. Make a new draft.")
+    if not secrets.compare_digest(_hash(code or ""), x["code_hash"]):
+        x["tries"] += 1
+        _save(d)
+        raise ValueError("That code is wrong (%d tries left). Only the operator has the code." % (MAX_TRIES - x["tries"]))
+    del d[str(draft_id).strip().upper()]
+    _save(d)
+    return _send(x["to"], x["subject"], x["body"], "operator (Telegram code)", x["matter"], x["cc"])
