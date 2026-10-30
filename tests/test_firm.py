@@ -1,0 +1,171 @@
+"""Tests for the case-file API (path safety, history, conflicts, attribution) and the email approval flow.
+Everything runs in a temp dir with the mail server and Telegram stubbed out. Run: python3 -m unittest tests/test_firm.py"""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
+import cases  # noqa: E402
+import firmail  # noqa: E402
+
+
+class ApiError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class FakeStore:
+    def __init__(self):
+        self.audits = []
+
+    def audit(self, who, action, detail=None):
+        self.audits.append((who, action, detail))
+
+    def query(self, sql, args=()):
+        return []
+
+
+class CasesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name) / "NEXORA"
+        (root / "Matters").mkdir(parents=True)
+        cases.MATTERS, cases.NOTES, cases.store = root / "Matters", root, FakeStore()
+        cases._AUTH["at"] = 0
+        self.routes = {}
+        cases.register(lambda m, p: (lambda f: self.routes.setdefault((m, p), f)), ApiError)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def call(self, method, path, query=None, body=None):
+        return self.routes[(method, path)](None, query or {}, body or {})
+
+    def test_create_and_duplicate(self):
+        self.call("POST", "/api/cases/create", body={"matter": "SMITH-1", "title": "R v Smith", "client": "J Smith"})
+        self.assertIn("J Smith", (cases.MATTERS / "SMITH-1" / "CASE.md").read_text())
+        with self.assertRaises(ApiError) as e:
+            self.call("POST", "/api/cases/create", body={"matter": "SMITH-1"})
+        self.assertEqual(e.exception.status, 409)
+
+    def test_bad_matter_names(self):
+        for bad in ("", "a", "../x", "a/b", "x" * 41, ".hid"):
+            with self.assertRaises(ApiError):
+                self.call("POST", "/api/cases/create", body={"matter": bad})
+
+    def test_path_safety(self):
+        self.call("POST", "/api/cases/create", body={"matter": "M-1"})
+        for bad in ("../x.md", "a/../../b.md", ".history/a.md", "x.exe", "", "a/b/c/d/e.md", "n\x00.md"):
+            with self.assertRaises(ApiError, msg=bad):
+                self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": bad, "text": "x"})
+        self.assertEqual(sorted(p.name for p in cases.MATTERS.iterdir()), ["M-1"])
+        # an absolute path is read as relative to the case folder: it can never reach the real file
+        self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": "/etc/passwd.md", "text": "x"})
+        self.assertTrue((cases.MATTERS / "M-1" / "etc" / "passwd.md").is_file())
+
+    def test_save_keeps_history_and_detects_conflict(self):
+        self.call("POST", "/api/cases/create", body={"matter": "M-1"})
+        r = self.call("GET", "/api/cases/file", {"matter": "M-1", "path": "CASE.md"})
+        old = r["text"]
+        self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": "CASE.md", "text": "v2", "expect_mtime": r["mtime"]})
+        hist = list((cases.MATTERS / "M-1" / ".history").iterdir())
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0].read_text(), old)
+        os.utime(cases.MATTERS / "M-1" / "CASE.md", (1, 1))  # someone else changed it
+        with self.assertRaises(ApiError) as e:
+            self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": "CASE.md", "text": "v3", "expect_mtime": r["mtime"]})
+        self.assertEqual(e.exception.status, 409)
+        self.assertEqual((cases.MATTERS / "M-1" / "CASE.md").read_text(), "v2")
+
+    def test_new_file_never_overwrites(self):
+        self.call("POST", "/api/cases/create", body={"matter": "M-1"})
+        self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": "notes/a.md", "text": "one", "new": True})
+        with self.assertRaises(ApiError):
+            self.call("POST", "/api/cases/save", body={"matter": "M-1", "path": "notes/a.md", "text": "two", "new": True})
+        self.assertEqual((cases.MATTERS / "M-1" / "notes" / "a.md").read_text(), "one")
+
+    def test_all_files_newest_first_and_evidence_hidden(self):
+        self.call("POST", "/api/cases/create", body={"matter": "M-1"})
+        (cases.NOTES / "Evidence" / "M-1").mkdir(parents=True)
+        (cases.NOTES / "Evidence" / "M-1" / "E-0001.pdf").write_text("x")
+        (cases.NOTES / "Missions").mkdir()
+        (cases.NOTES / "Missions" / "NX-1.md").write_text("report")
+        os.utime(cases.NOTES / "Missions" / "NX-1.md", (time.time() + 100,) * 2)
+        r = self.call("GET", "/api/cases/files", {"limit": "10"})
+        self.assertEqual(r["items"][0]["rel"], "Missions/NX-1.md")
+        self.assertFalse(any("Evidence" in e["rel"] for e in r["items"]))
+        with self.assertRaises(ApiError):
+            self.call("GET", "/api/cases/note", {"rel": "Evidence/M-1/E-0001.pdf"})
+        with self.assertRaises(ApiError):
+            self.call("GET", "/api/cases/note", {"rel": "../secret.md"})
+
+    def test_attribution_parsing(self):
+        root = str(cases.MATTERS)
+        wf = json.dumps([{"function": {"name": "write_file", "arguments": json.dumps({"path": root + "/M-1/A.md", "content": "x"})}}])
+        sh = json.dumps([{"function": {"name": "terminal", "arguments": json.dumps({"command": "cd %s/M-1 && cat > B.md <<'EOF'\nhi\nEOF" % root})}},
+                         {"function": {"name": "terminal", "arguments": json.dumps({"command": "cat %s/M-1/C.md" % root})}},
+                         {"function": {"name": "terminal", "arguments": json.dumps({"command": "echo hi >> %s/M-1/D.md" % root})}}])
+        self.assertEqual(cases._writes(wf, root), ["M-1/A.md"])
+        self.assertEqual(sorted(cases._writes(sh, root)), ["M-1/B.md", "M-1/D.md"])  # a read is not a write
+
+
+class MailTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = Path(self.tmp.name)
+        firmail.DRAFTS, firmail.LOG = t / "drafts.json", t / "log.md"
+        self.sent, self.tg = [], []
+        firmail._telegram = lambda text: self.tg.append(text)
+        firmail._send = lambda *a: self.sent.append(a) or "SENT"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def code(self):
+        return self.tg[-1].split("code ")[1].split()[0]
+
+    def test_code_goes_only_to_telegram(self):
+        out = firmail.draft("a@b.com", "Subject", "Body", "M-1")
+        self.assertNotIn(self.code(), out)
+        self.assertNotIn(self.code(), firmail.DRAFTS.read_text())
+        self.assertEqual(oct(firmail.DRAFTS.stat().st_mode & 0o777), "0o600")
+
+    def test_right_code_sends_once(self):
+        firmail.draft("a@b.com", "Subject", "Body")
+        firmail.send("D1", self.code())
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][3], "operator (Telegram code)")
+        with self.assertRaises(ValueError):
+            firmail.send("D1", self.code())
+
+    def test_wrong_codes_lock_the_draft(self):
+        firmail.draft("a@b.com", "Subject", "Body")
+        good = self.code()
+        for _ in range(3):
+            with self.assertRaises(ValueError):
+                firmail.send("D1", "000000" if good != "000000" else "111111")
+        with self.assertRaises(ValueError):
+            firmail.send("D1", good)
+        self.assertEqual(self.sent, [])
+
+    def test_expiry_and_validation(self):
+        firmail.draft("a@b.com", "Subject", "Body")
+        d = json.loads(firmail.DRAFTS.read_text())
+        d["D1"]["at"] = time.time() - firmail.EXPIRES - 5
+        firmail.DRAFTS.write_text(json.dumps(d))
+        with self.assertRaises(ValueError):
+            firmail.send("D1", self.code())
+        for to in ("", "nobody", "a@b.com, c@d.com", "a@b"):
+            with self.assertRaises(ValueError, msg=to):
+                firmail.draft(to, "S", "B")
+        with self.assertRaises(ValueError):
+            firmail.draft("a@b.com", "", "B")
+
+
+if __name__ == "__main__":
+    unittest.main()
