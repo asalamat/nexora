@@ -230,8 +230,8 @@ const page = (id, label, fn) => PAGES.push({ id, label, fn });
 
 page('cockpit', 'Cockpit', root => {
   const hello = h('h1'), tiles = h('div', { class: 'tiles' }), meters = h('div', { class: 'card col' }), cards = h('div', { class: 'grid' }), ticker = h('div', { class: 'card' });
-  const firm = h('div', { class: 'two', style: 'margin-bottom:14px' });
-  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
+  const firm = h('div', { class: 'two', style: 'margin-bottom:14px' }), approvals = h('div', { class: 'col', style: 'margin-bottom:14px' });
+  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), approvals, tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
   poll(async () => {
     await loadAgents(); const f = S.fleet, g = f.gateway || {};
     const hr = new Date().toLocaleString([], { timeZone: tzOf(), hour: 'numeric', hour12: false }) * 1;
@@ -250,19 +250,34 @@ page('cockpit', 'Cockpit', root => {
       h('h3', { style: 'margin-top:12px' }, 'Hand-offs'), ...(f.handoffs_recent || []).slice(0, 5).map(x => h('div', {}, h('span', { class: 'chip' }, x.from), ' → ', h('span', { class: 'chip' }, x.to), ' ', h('span', { class: 'mute' }, x.title))),
       !(f.handoffs_recent || []).length ? h('div', { class: 'mute' }, 'No hand-offs yet.') : null].filter(Boolean));
   }, 5000);
+  let apSig = '';
+  poll(async () => {   // emails waiting for the operator: read, fix, approve and send, or cancel, right here
+    let o; try { o = await api('/cases/overview'); } catch (e) { return; }
+    const sig = JSON.stringify(o.drafts.map(d => [d.id, d.subject, d.to, d.body]));
+    if (sig === apSig) return;
+    if (approvals.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return;   // never wipe a draft being edited
+    apSig = sig;
+    approvals.replaceChildren(...o.drafts.map(d => {
+      const sub = h('input', { value: d.subject, 'aria-label': 'Subject' }), txt = h('textarea', { rows: Math.min(14, Math.max(5, d.body.split('\n').length + 1)), 'aria-label': 'Email text' }, d.body);
+      txt.value = d.body;
+      return h('div', { class: 'card col', style: 'border-color:var(--warn)' },
+        h('div', { class: 'row' }, h('h3', { style: 'margin:0' }, 'Email waiting for your approval · ' + d.id), h('div', { class: 'sp' }), h('span', { class: 'mute' }, 'asked ' + fmtDur(d.age_s) + ' ago')),
+        h('div', { class: 'mute' }, 'From the firm mailbox, to ' + d.to + (d.cc ? ' · cc ' + d.cc : '') + (d.matter ? ' · matter ' + d.matter : '')),
+        sub, txt,
+        h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: e => confirm('Send this email to ' + d.to + ' now?') && act(e.target, async () => { await api('/cases/draft/approve', { id: d.id, subject: sub.value, body: txt.value }); apSig = ''; }, 'Email sent to ' + d.to) }, 'Approve and send'),
+          h('button', { class: 'btn bad', onclick: e => confirm('Cancel draft ' + d.id + '? It will not be sent.') && act(e.target, async () => { await api('/cases/draft/cancel', { id: d.id }); apSig = ''; }, 'Cancelled') }, 'Cancel'),
+          h('span', { class: 'mute' }, 'You can fix the subject or text first. Nothing goes out until you press Approve.')));
+    }));
+  }, 5000);
   poll(async () => {   // the firm at a glance: cases and files, emails waiting for approval, work on the board
     let o; try { o = await api('/cases/overview'); } catch (e) { return firm.replaceChildren(); }
-    if (!o.cases && !o.files && !o.drafts.length) return firm.replaceChildren();
+    if (!o.cases && !o.files) return firm.replaceChildren();
     const nb = Object.entries(o.board).map(([k, n]) => n + ' ' + k.replace(/_/g, ' ')).join(' · ');
     firm.replaceChildren(
       h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h3', {}, 'Cases and files'), h('div', { class: 'sp' }), h('a', { class: 'btn', href: '#cases', onclick: () => localStorage.setItem('nx.cases.mode', 'all') }, 'All files')),
         h('div', { class: 'mute' }, o.cases + ' cases · ' + o.files + ' files · ' + o.files_24h + ' changed in the last 24 h'),
         ...o.newest.map(e => h('div', { class: 'row' }, h('a', { href: '#cases', onclick: () => { localStorage.setItem('nx.cases.mode', e.case ? 'case' : 'all'); if (e.case) localStorage.setItem('nx.cases.sel', e.scope); }, style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, e.path), h('span', { class: 'chip' }, e.scope), h('span', { class: 'mute' }, (e.created_by ? e.created_by + ' · ' : '') + ago(e.mtime))))),
       h('div', { class: 'col' },
-        h('div', { class: 'card col' }, h('h3', {}, 'Emails waiting for your approval' + (o.drafts.length ? ' (' + o.drafts.length + ')' : '')),
-          ...(o.drafts.length ? o.drafts.map(d => h('div', { class: 'row' }, h('div', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, h('b', {}, d.id + ' · ' + d.subject), h('div', { class: 'mute' }, 'to ' + d.to + (d.matter ? ' · ' + d.matter : '') + ' · asked ' + fmtDur(d.age_s) + ' ago')),
-            h('button', { class: 'btn bad', onclick: e => confirm('Cancel draft ' + d.id + '? It will not be sent.') && act(e.target, async () => { await api('/cases/draft/cancel', { id: d.id }); }, 'Cancelled') }, 'Cancel'))) : [h('div', { class: 'mute' }, 'Nothing is waiting.')]),
-          o.drafts.length ? h('div', { class: 'mute' }, 'To send one, tell the Lead on Telegram: send <id> with code <the code it sent you>.') : null),
         h('div', { class: 'card col' }, h('h3', {}, 'Work on the board'), h('div', { class: 'mute' }, nb || 'No open cards.'), o.stale_blocked ? h('div', { class: 'mute', style: 'font-size:12px' }, o.stale_blocked + ' old blocked card' + (o.stale_blocked === 1 ? '' : 's') + ' from earlier days not counted') : null,
           ...o.missions.map(m => h('div', { class: 'row' }, h('b', {}, m.id), h('span', {}, m.name), pill(m.status === 'running' ? 'ok' : 'pending', m.status))),
           h('a', { class: 'btn', href: '#flow' }, 'Open Flow'))));

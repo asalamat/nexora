@@ -382,6 +382,18 @@ def register(route, ApiError):
                 "newest": [{k: e.get(k) for k in ("scope", "path", "rel", "mtime", "created_by", "case")} for e in items[:6]],
                 "drafts": firmail.pending(), "board": board, "stale_blocked": stale, "missions": running}
 
+    @route("POST", "/api/cases/draft/approve")
+    def draft_approve(req, query, body):
+        import firmail
+        try:
+            msg = firmail.approve(body.get("id"), "operator (dashboard)", body.get("subject"), body.get("body"))
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        except Exception as e:
+            raise ApiError(502, "The mail server refused it, the draft is kept: %s" % e)
+        store.audit("operator", "mail.draft.approve", {"id": str(body.get("id"))})
+        return {"message": msg}
+
     @route("POST", "/api/cases/draft/cancel")
     def draft_cancel(req, query, body):
         import firmail

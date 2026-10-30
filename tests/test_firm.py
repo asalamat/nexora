@@ -143,6 +143,20 @@ class MailTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             firmail.send("D1", self.code())
 
+    def test_dashboard_approval_sends_edited_text_and_keeps_failed_drafts(self):
+        firmail.draft("a@b.com", "Subject", "Body", "M-1")
+        self.assertEqual(firmail.pending()[0]["body"], "Body")
+        firmail._send = lambda *a: (_ for _ in ()).throw(OSError("smtp down"))
+        with self.assertRaises(OSError):
+            firmail.approve("D1")
+        self.assertEqual(len(firmail.pending()), 1)   # a failed send is not lost
+        firmail._send = lambda *a: self.sent.append(a) or "SENT"
+        firmail.approve("d1", subject="Fixed", body="New body")
+        self.assertEqual(self.sent[-1][1:3], ("Fixed", "New body"))
+        self.assertEqual(firmail.pending(), [])
+        with self.assertRaises(ValueError):
+            firmail.approve("D1")
+
     def test_wrong_codes_lock_the_draft(self):
         firmail.draft("a@b.com", "Subject", "Body")
         good = self.code()

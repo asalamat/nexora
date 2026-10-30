@@ -23,6 +23,7 @@ _lock = threading.Lock()
 _samples = deque(maxlen=KEEP)
 _state = {"cpu": None, "net": None, "diag": None, "diag_at": 0.0, "disk_kind": {}}
 _started = time.time()
+_co_diag = {}  # company slug -> (when, diagnostics)
 
 
 # -- /proc helpers -----------------------------------------------------------------
@@ -258,6 +259,71 @@ def _processes(profile_codes):
     return len(b), top, agent_gb
 
 
+# -- firm checks: the things that made an agent stop in the middle of a job ---------------
+def _ollama_models():
+    import json
+    import urllib.request
+    with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as r:
+        return {m["name"] for m in json.load(r)["models"]}
+
+
+def _model_block(profile):
+    """(model, base_url) from the model: section of the profile's config.yaml, without parsing the whole file."""
+    out, inside = {}, False
+    for line in _read(str(roster._home(profile) / "config.yaml")).splitlines():
+        if re.match(r"^model\s*:\s*$", line):
+            inside = True
+            continue
+        if inside:
+            if line.strip() and not line[0].isspace() and not line.startswith("#"):
+                break
+            m = re.match(r"^\s+(default|base_url|provider)\s*:\s*[\"']?([^\"'\s#]+)", line)
+            if m:
+                out.setdefault(m.group(1), m.group(2))
+    return out
+
+
+def _firm_checks(chk, ros):
+    import sqlite3
+    local, cloud_bad, local_bad = None, [], []
+    for a in ros["agents"]:
+        b = _model_block(a["profile"])
+        if not b.get("default"):
+            cloud_bad.append(a["short"] + " (no model set)")
+        elif "11434" in b.get("base_url", ""):
+            if local is None:
+                try:
+                    local = _ollama_models()
+                except Exception:
+                    local = set()
+            if b["default"] not in local and b["default"] + ":latest" not in local:
+                local_bad.append("%s: %s is not installed in Ollama" % (a["short"], b["default"]))
+    chk("Agent models", not (cloud_bad or local_bad), "every agent has a model that exists" if not (cloud_bad or local_bad) else "; ".join(cloud_bad + local_bad))
+    if local is not None:
+        import subprocess
+        r = subprocess.run(["journalctl", "-u", "ollama", "--since", "1 hour ago", "--no-pager", "-q"], capture_output=True, text=True, timeout=10)
+        n = r.stdout.count("truncated = 1") if r.returncode == 0 else 0
+        chk("Local model context", n == 0, "no prompt was cut short in the last hour" if n == 0 else "%d prompts were cut short in the last hour, so an agent may have stopped mid-answer" % n)
+    kdb = roster.HERMES / "kanban.db"
+    if kdb.exists():
+        k = sqlite3.connect("file:%s?mode=ro" % kdb, uri=True, timeout=5)
+        try:
+            now = time.time()
+            stuck = k.execute("SELECT COUNT(*) FROM tasks WHERE status='running' AND started_at < ? AND COALESCE(last_heartbeat_at, started_at) < ?",
+                              (now - 3600, now - 900)).fetchone()[0]
+            blocked = k.execute("SELECT COUNT(*) FROM tasks WHERE status='blocked' AND created_at >= ?", (now - 86400,)).fetchone()[0]
+        finally:
+            k.close()
+        chk("Work in progress", stuck == 0, "nothing is stuck" if stuck == 0 else "%d card(s) have been running for over an hour without a sign of life" % stuck)
+        chk("Blocked cards", blocked == 0, "none from the last day" if blocked == 0 else "%d card(s) from the last day are blocked and need a look" % blocked)
+    try:
+        import firmail
+        old = [d for d in firmail.pending() if d["age_s"] > 2 * 3600]
+        chk("Emails waiting", not old, "nothing has waited over 2 hours" if not old else "%d email(s) have waited over 2 hours for your approval" % len(old))
+    except Exception:
+        pass
+
+
 # -- diagnostics ---------------------------------------------------------------------
 def _diagnostics(sample):
     items = []
@@ -289,6 +355,10 @@ def _diagnostics(sample):
         chk("NEXORA data folder writable", False, str(e))
     import chat
     chk("hermes command found", bool(chat.hermes_bin()), chat.hermes_bin() or "not in /usr/local/bin, ~/.local/bin or /usr/bin")
+    try:
+        _firm_checks(chk, ros)
+    except Exception as e:   # a check that cannot run must never hide the others
+        chk("Firm checks", False, "could not run: %s" % e)
     passed = sum(1 for i in items if i["ok"])
     fails = [i for i in items if not i["ok"]]
     status = "ok" if not fails else ("strain" if all(i["_strain"] for i in fails) else "needs a look")
@@ -365,6 +435,12 @@ def snapshot():
             _samples.append(s)
         samples = [s]
     last = dict(samples[-1])
+    slug = company.current_slug()
+    if slug != company.MAIN:   # the sampler runs for the main company: any other company gets its own diagnostics
+        hit = _co_diag.get(slug)
+        if not hit or time.time() - hit[0] > 15:
+            hit = _co_diag[slug] = (time.time(), _diagnostics(last))
+        last["diagnostics"] = hit[1]
     last["age_s"] = round(time.time() - last["sampled_at"], 1)
     last["history"] = {"cpu": [x["cpu"]["pct"] for x in samples], "ram": [x["memory"]["pct"] for x in samples],
                        "disk": [x["disk"].get("pct") for x in samples], "network": [x["network"]["mb_s"] for x in samples]}

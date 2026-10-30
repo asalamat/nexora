@@ -166,7 +166,7 @@ def draft(to, subject, body, matter="", cc=""):
               "code_hash": _hash(code), "tries": 0, "at": time.time()}
     _save(d)
     _telegram("EMAIL FOR YOUR APPROVAL (%s)\nFrom: %s\nTo: %s%s\nSubject: %s\nMatter: %s\n\n%s\n\n"
-              "To send it, tell the Lead: send %s with code %s\nTo stop it, ignore this or say cancel %s." %
+              "To send it: press Approve on the dashboard first page, or tell the Lead: send %s with code %s\nTo stop it, ignore this or say cancel %s." %
               (did, USER, to.strip(), "\nCc: " + cc if cc else "", d[did]["subject"], matter or "-", d[did]["body"][:2500], did, code, did))
     return "Draft %s is waiting. The operator has been sent the full text on Telegram with a code. Do not send it yourself: ask the operator to reply with the code, then call mail_send with the draft id and that code." % did
 
@@ -187,10 +187,27 @@ def send(draft_id, code):
     return _send(x["to"], x["subject"], x["body"], "operator (Telegram code)", x["matter"], x["cc"])
 
 
+def approve(draft_id, approver="operator (dashboard)", subject=None, body=None):
+    """The operator approves on the dashboard, which is already behind the login: no code needed. They may fix the
+    subject or text first; what is sent is exactly what they saw."""
+    d = _load()
+    k = str(draft_id).strip().upper()
+    x = d.get(k)
+    if not x or time.time() - x["at"] > EXPIRES:
+        raise ValueError("No such draft, or it has expired. Ask the Lead to make a new draft.")
+    subject = x["subject"] if subject is None else str(subject).strip()
+    body = x["body"] if body is None else str(body)
+    out = _send(x["to"], subject, body, approver, x["matter"], x["cc"])  # a failed send keeps the draft
+    del d[k]
+    _save(d)
+    return out
+
+
 def pending():
     """Drafts waiting for the operator: what, to whom, how old. Never the code or its hash."""
     now = time.time()
-    return sorted(({"id": k, "to": v["to"], "subject": v["subject"], "matter": v["matter"], "age_s": int(now - v["at"]), "tries": v["tries"]}
+    return sorted(({"id": k, "to": v["to"], "cc": v.get("cc", ""), "subject": v["subject"], "body": v["body"], "matter": v["matter"],
+                    "age_s": int(now - v["at"]), "tries": v["tries"]}
                    for k, v in _load().items() if now - v["at"] < EXPIRES), key=lambda x: x["age_s"])
 
 
