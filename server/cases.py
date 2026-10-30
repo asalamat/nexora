@@ -4,11 +4,14 @@ CASE.md is the summary the crew reads first; the other notes, interviews and dra
 not edited here (it has its own page, fingerprinted and read-only) but is listed so the case reads as a whole.
 Editing keeps the previous text in Matters/<matter>/.history/ so nothing is lost.
 """
+import json
 import os
 import re
+import sqlite3
 import time
 
 import company
+import roster
 import store
 
 MATTERS = company.LazyPath("vault") / "NEXORA" / "Matters"
@@ -84,6 +87,77 @@ def _files(d):
     return out
 
 
+def _writes(raw, root):
+    """Paths under root that one assistant message's tool calls write to (write_file, patch, shell redirects, cp, mv, tee)."""
+    try:
+        calls = json.loads(raw)
+    except ValueError:
+        return []
+    out = []
+    pat = re.compile(r"""(?:>>?|\btee(?:\s+-a)?|\bcp\s+\S+|\bmv\s+\S+)\s*['"]?(%s/[^\s'";|&<>]+)""" % re.escape(root))
+    for c in calls if isinstance(calls, list) else []:
+        f = c.get("function") or {}
+        try:
+            a = json.loads(f.get("arguments") or "{}")
+        except ValueError:
+            continue
+        if not isinstance(a, dict):
+            continue
+        if f.get("name") in ("write_file", "patch") and isinstance(a.get("path"), str) and a["path"].startswith(root + "/"):
+            out.append(a["path"])
+        elif f.get("name") == "terminal" and isinstance(a.get("command"), str):
+            cmd = a["command"]
+            out += pat.findall(cmd)
+            cd = re.search(r"\bcd\s+['\"]?(%s(?:/[^\s'\";|&<>]+)?)['\"]?\s*(?:&&|;)" % re.escape(root), cmd)
+            if cd:  # a relative target after cd into the case folder
+                for t in re.findall(r"(?:>>?|\btee(?:\s+-a)?)\s*['\"]?([^\s'\";|&<>$/][^\s'\";|&<>$]*)", cmd):
+                    out.append(cd.group(1) + "/" + t)
+    return [p[len(root) + 1:] for p in out]
+
+
+def _authors(matter):
+    """{relative path: {"created_by", "created_at", "last_by", "last_at", "editors"}} from what each agent's own session
+    record says it wrote into the case folder, plus the dashboard's own saves. Agents' names, not codes."""
+    root = str(MATTERS / matter)
+    marks = []  # (time, who, path)
+    try:
+        agents = roster.roster()["agents"]
+    except Exception:
+        agents = []
+    for a in agents:
+        db = roster._home(a["profile"]) / "state.db"
+        if not db.exists():
+            continue
+        try:
+            c = roster._ro(db)
+            try:
+                rows = c.execute("SELECT tool_calls, timestamp FROM messages WHERE role='assistant' AND tool_calls LIKE ? ORDER BY timestamp",
+                                 ("%Matters/" + matter + "%",)).fetchall()
+            finally:
+                c.close()
+        except sqlite3.Error:
+            continue
+        for raw, ts in rows:
+            marks += [(ts, a["short"], p) for p in _writes(raw, root)]
+    try:
+        for r in store.query("SELECT at, action, detail FROM audit WHERE action IN ('case.save','case.create') ORDER BY at"):
+            try:
+                d = json.loads(r["detail"] or "{}")
+            except ValueError:
+                continue
+            if d.get("matter") == matter:
+                marks.append((r["at"], "You (dashboard)", d.get("path") or "CASE.md"))
+    except Exception:
+        pass
+    out = {}
+    for ts, who, path in sorted(marks):
+        e = out.setdefault(path, {"created_by": who, "created_at": ts, "editors": []})
+        e["last_by"], e["last_at"] = who, ts
+        if who not in e["editors"]:
+            e["editors"].append(who)
+    return out
+
+
 def _title(d):
     try:
         for line in (d / "CASE.md").read_text(encoding="utf-8", errors="replace").splitlines()[:12]:
@@ -133,7 +207,11 @@ def register(route, ApiError):
     def get(req, query, body):
         matter = (query.get("matter") or "").strip()
         d = _dir(matter, ApiError, must_exist=False)
-        return {"matter": matter, "folder": str(d), "files": _files(d) if d.is_dir() else [], "evidence": _evidence(matter), "missions": _missions(matter)}
+        files = _files(d) if d.is_dir() else []
+        who = _authors(matter) if d.is_dir() else {}
+        for f in files:
+            f.update(who.get(f["path"], {}))
+        return {"matter": matter, "folder": str(d), "files": files, "evidence": _evidence(matter), "missions": _missions(matter)}
 
     @route("GET", "/api/cases/file")
     def read(req, query, body):

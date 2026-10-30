@@ -687,8 +687,14 @@ page('cases', 'Case files', root => {
         h('div', { class: 'mute' }, 'Each save keeps the previous version in ' + d.folder + '/.history.'));
     }
     const ev = d.evidence.length ? h('div', { class: 'col' }, d.evidence.map(i => h('div', { class: 'row' }, h('b', { style: 'min-width:70px' }, i.ref), h('div', { style: 'flex:1' }, i.name + ' · ' + (i.description || 'no description'), h('div', { class: 'mute' }, 'From ' + i.source + ' · ' + fmtT(i.received_at) + (i.status !== 'held' ? ' · ' + i.status : ''))), h('a', { class: 'btn', href: '/api/evidence/file?ref=' + i.ref }, 'Download')))) : h('div', { class: 'mute' }, 'No evidence held for this case.');
+    const groups = {}; d.files.forEach(f => (groups[f.created_by || ''] = groups[f.created_by || ''] || []).push(f));
+    const names = Object.keys(groups).sort((x, y) => (x === '') - (y === '') || x.localeCompare(y));
+    const docs = h('div', { class: 'card col' }, h('h3', {}, 'Documents by agent (' + d.files.length + ')'), h('div', { class: 'mute' }, 'Who created each document, taken from what each agent wrote into this case folder. Press one to open and edit it.'),
+      ...(names.length ? names.map(n => h('div', { class: 'col' }, h('b', {}, (n || 'Author not recorded (added by a mission, an upload or by hand)') + ' · ' + groups[n].length),
+        ...groups[n].map(f => h('div', { class: 'row' }, h('button', { class: 'btn' + (f.path === first ? ' pri' : ''), onclick: () => f.text ? guard() && open(matter, f.path) : toast(f.path + ' is not a text file: open it from the Files page', true) }, f.path),
+          h('span', { class: 'mute' }, (f.created_at ? 'created ' + fmtT(f.created_at) + ' · ' : '') + 'saved ' + fmtT(f.mtime) + (f.editors && f.editors.length > 1 ? ' · also edited by ' + f.editors.filter(e => e !== f.created_by).join(', ') : '')))))) : [h('div', { class: 'mute' }, 'No documents yet.')]));
     view.replaceChildren(h('div', { class: 'card col' }, h('div', { class: 'row' }, h('h2', {}, matter), h('div', { class: 'sp' }), h('a', { class: 'btn', href: '#evidence', onclick: () => localStorage.setItem('nx.evidence.matter', matter) }, 'Upload evidence'), h('a', { class: 'btn', href: '#missions' }, 'Missions')), h('div', { class: 'mute' }, d.folder), files),
-      ed,
+      ed, docs,
       h('div', { class: 'card col' }, h('h3', {}, 'Evidence (' + d.evidence.length + ')'), h('div', { class: 'mute' }, 'Kept read-only with fingerprints. Add to it on the Evidence page.'), ev),
       h('div', { class: 'card col' }, h('h3', {}, 'Work on this case'), d.missions.length ? h('div', { class: 'col' }, d.missions.map(m => h('div', {}, h('b', {}, m.id), ' · ' + m.name + ' · ', pill(m.status === 'delivered' ? 'ok' : 'pending', m.status)))) : h('div', { class: 'mute' }, 'No missions yet. Start one from the Evidence page.')));
     await showFile();
