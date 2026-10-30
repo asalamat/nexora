@@ -362,11 +362,14 @@ def register(route, ApiError):
         except Exception:
             pass
         day_ago = time.time() - 86400
-        board = {}
+        board, stale = {}, 0
         try:
             k = sqlite3.connect("file:%s?mode=ro" % (roster.HERMES / "kanban.db"), uri=True, timeout=5)
             try:
-                board = dict(k.execute("SELECT status, COUNT(*) FROM tasks WHERE status NOT IN ('archived','done') GROUP BY status").fetchall())
+                # a blocked card older than a day is history (a failed test), not live work: counted apart
+                board = dict(k.execute("SELECT status, COUNT(*) FROM tasks WHERE status NOT IN ('archived','done') "
+                                       "AND NOT (status='blocked' AND created_at < ?) GROUP BY status", (time.time() - 86400,)).fetchall())
+                stale = k.execute("SELECT COUNT(*) FROM tasks WHERE status='blocked' AND created_at < ?", (time.time() - 86400,)).fetchone()[0]
             finally:
                 k.close()
         except sqlite3.Error:
@@ -377,7 +380,7 @@ def register(route, ApiError):
             running = []
         return {"cases": len(matters), "files": len(items), "files_24h": sum(1 for e in items if e["mtime"] > day_ago),
                 "newest": [{k: e.get(k) for k in ("scope", "path", "rel", "mtime", "created_by", "case")} for e in items[:6]],
-                "drafts": firmail.pending(), "board": board, "missions": running}
+                "drafts": firmail.pending(), "board": board, "stale_blocked": stale, "missions": running}
 
     @route("POST", "/api/cases/draft/cancel")
     def draft_cancel(req, query, body):
