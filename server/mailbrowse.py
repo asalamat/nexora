@@ -130,12 +130,13 @@ def _uids(i, q):
     return [int(x) for x in (data[0] or b"").split()]
 
 
-def _headers(i, uids):
-    """uid -> {from, subject, date, size}, for a short list of uids."""
+def _headers(i, ids, by_seq=False):
+    """uid -> {from, subject, date, size}, for a short list of uids (or of sequence numbers)."""
     out = {}
-    if not uids:
+    if not ids:
         return out
-    typ, data = i.uid("FETCH", ",".join(str(u) for u in uids), "(RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO SUBJECT)])")
+    cmd = (lambda *a: i.fetch(*a)) if by_seq else (lambda *a: i.uid("FETCH", *a))
+    typ, data = cmd(",".join(str(u) for u in ids), "(UID RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO SUBJECT)])")
     for part in data or []:
         if not isinstance(part, tuple):
             continue
@@ -151,12 +152,24 @@ def _headers(i, uids):
     return out
 
 
+def _all_uids(i):
+    """Every uid in the open folder. Yahoo's SEARCH stops at 10,000 results, so ask for the uids by position instead."""
+    typ, data = i.fetch("1:*", "(UID)")
+    return sorted(int(m) for line in data or [] if line for m in re.findall(rb"UID (\d+)", line if isinstance(line, bytes) else line[0]))
+
+
 def messages(folder, page=1, q=""):
     i = firmail._imap()
     try:
-        _select(i, folder)
-        uids = sorted(_uids(i, q), reverse=True)   # uids grow with arrival: newest first
+        n = _select(i, folder)
         page = max(1, int(page))
+        if not (q or "").strip():   # no search: page by position, newest first, however large the folder
+            hi = n - (page - 1) * PAGE
+            seqs = list(range(hi, max(0, hi - PAGE), -1))
+            h = _headers(i, seqs, by_seq=True)
+            msgs = sorted(h.values(), key=lambda x: -x["uid"])
+            return {"folder": folder, "total": n, "page": page, "pages": max(1, -(-n // PAGE)), "messages": msgs}
+        uids = sorted(_uids(i, q), reverse=True)   # uids grow with arrival: newest first
         chunk = uids[(page - 1) * PAGE: page * PAGE]
         h = _headers(i, chunk)
         return {"folder": folder, "total": len(uids), "page": page, "pages": max(1, -(-len(uids) // PAGE)),
@@ -294,9 +307,9 @@ def start_import(folder, uids, matter="", whole_folder=False, q=""):
     try:
         _select(i, folder)
         if whole_folder:
-            uids = sorted(_uids(i, q))
+            uids = sorted(_uids(i, q) if (q or "").strip() else _all_uids(i))
         else:
-            have = set(_uids(i, ""))
+            have = set(_all_uids(i))
             uids = sorted({int(u) for u in uids if int(u) in have})
     finally:
         i.logout()
