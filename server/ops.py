@@ -124,7 +124,7 @@ def _harvest_log(profile):
         if d and float(d.group(2)) >= SLOW_S:
             record(who, "slow", "%s took over %ds" % (d.group(1), SLOW_S), "Last seen at %ss" % d.group(2), d.group(1), severity="low", source="auto", at=_ts(ts))
             continue
-        if level in ("ERROR", "CRITICAL") or re.search(r"truncat|traceback|timed? ?out|rate.?limit|overloaded|failed to", msg, re.I):
+        if level in ("ERROR", "CRITICAL") or level == "WARNING" and re.search(r"truncat|traceback|timed? ?out|rate.?limit|overloaded|failed to", msg, re.I):
             record(who, "error", msg[:200], msg, severity="high" if level != "WARNING" else "medium", source="auto", at=_ts(ts))
 
 
@@ -159,10 +159,18 @@ def _harvest_notes():
             continue
 
 
+def _harvest_text_notes():
+    """The local models cannot call a tool reliably but do append one line from the shell: `when | agent | kind | severity | summary`."""
+    for ln in _lines(str(OPS / "agent-notes.txt"), "notes-txt", first_tail=2_000_000):
+        parts = [x.strip() for x in ln.split("|", 4)]
+        if len(parts) == 5 and parts[4]:
+            record(parts[1] or "unknown", parts[2].lower(), parts[4], "", "", "", parts[3].lower(), "agent")
+
+
 def harvest():
     """One pass for the current company. Safe to run often; each log is read from where it stopped."""
     _ensure()
-    for fn in [lambda: _harvest_log(p) for p in roster.seats()] + [_harvest_board, _harvest_notes] + ([_harvest_ollama] if company.current_slug() == "lawfirm" else []):
+    for fn in [lambda: _harvest_log(p) for p in roster.seats()] + [_harvest_board, _harvest_notes, _harvest_text_notes] + ([_harvest_ollama] if company.current_slug() == "lawfirm" else []):
         try:
             fn()
         except Exception:
