@@ -14,9 +14,11 @@ import firmail  # noqa: E402
 S = lambda **p: {"type": "object", "properties": p, "required": [k for k, v in p.items() if not v.pop("optional", False)]}
 TOOLS = [
     {"name": "mail_inbox", "description": "List the newest emails in the law firm's Yahoo mailbox (a_salamat@yahoo.com): id, date, sender, subject. "
-     "Use this to receive email. Read-only.", "inputSchema": S(count={"type": "integer", "description": "How many, default 10", "optional": True})},
+     "Use this to receive email. Read-only. Shows at most 50 at a time, newest first; use skip for older ones or query to find an old email by sender, subject or text.",
+     "inputSchema": S(count={"type": "integer", "description": "How many, default 10, at most 50", "optional": True}, skip={"type": "integer", "description": "Skip this many of the newest, e.g. 50 for the next page", "optional": True},
+                      query={"type": "string", "description": "Search sender, subject and text", "optional": True}, folder={"type": "string", "description": "Mail folder, default INBOX", "optional": True})},
     {"name": "mail_read", "description": "Read one email from the law firm mailbox by the id that mail_inbox shows. Read-only.",
-     "inputSchema": S(id={"type": "string", "description": "The message id, digits only"})},
+     "inputSchema": S(id={"type": "string", "description": "The message id, digits only"}, folder={"type": "string", "description": "Same folder you listed, default INBOX", "optional": True})},
     {"name": "mail_draft", "description": "Prepare an email from the law firm Yahoo mailbox for the operator's approval. Nothing is sent. The full text and a "
      "one-time code go to the operator on Telegram; you are not given the code. Tell the operator it is waiting.",
      "inputSchema": S(to={"type": "string", "description": "One recipient email address"}, subject={"type": "string"}, body={"type": "string", "description": "Plain text, use real line breaks"},
@@ -29,9 +31,9 @@ TOOLS = [
 
 def call(name, a):
     if name == "mail_inbox":
-        return firmail.inbox(a.get("count") or 10)
+        return firmail.inbox(a.get("count") or 10, a.get("folder") or "INBOX", a.get("skip") or 0, a.get("query") or "")
     if name == "mail_read":
-        return firmail.read(a.get("id"))
+        return firmail.read(a.get("id"), a.get("folder") or "INBOX")
     if name == "mail_draft":
         return firmail.draft(a.get("to"), a.get("subject"), a.get("body"), a.get("matter") or "", a.get("cc") or "")
     if name == "mail_send":

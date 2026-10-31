@@ -139,6 +139,22 @@ class MailboxImportTest(unittest.TestCase):
             self.assertEqual(len(list((dest / "eml").iterdir())), 1)
 
 
+class ReadParserTest(unittest.TestCase):
+    def test_read_uses_the_modern_parser(self):
+        """The legacy email parser has no get_body: reading an email failed with "'Message' object has no attribute 'get_body'"."""
+        class FakeImap:
+            def select(self, *a, **k): return "OK", [b"1"]
+            def fetch(self, mid, what): return "OK", [(b"1 (BODY[] {10}", b"From: a@x.com\r\nSubject: Hi\r\n\r\nHello body\r\n"), b")"]
+            def logout(self): pass
+        old, firmail._imap = firmail._imap, lambda: FakeImap()
+        try:
+            out = firmail.read(1)
+        finally:
+            firmail._imap = old
+        self.assertIn("Hello body", out)
+        self.assertIn("Subject: Hi", out)
+
+
 class MailTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

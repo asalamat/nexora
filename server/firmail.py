@@ -5,6 +5,8 @@ to the vault (NEXORA/Email-log.md) and is copied to Yahoo's Sent folder.
 """
 import email
 import email.header
+import email.policy
+import html
 import imaplib
 import os
 import pathlib
@@ -38,19 +40,42 @@ def _dec(v):
     return str(email.header.make_header(email.header.decode_header(v or "")))
 
 
-def inbox(n=10, folder="INBOX"):
-    """Newest n messages, one per line: id | date | from | subject."""
-    n = max(1, min(int(n), 50))
+def _hdr_lines(i, ids):
+    """id | date | from | subject for a list of sequence numbers, newest first, in ONE round trip."""
+    if not ids:
+        return []
+    typ, data = i.fetch(",".join(str(x) for x in ids), "(BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])")
+    rows = {}
+    for part in data or []:
+        if isinstance(part, tuple):
+            mid = part[0].split()[0].decode()
+            m = email.message_from_bytes(part[1])
+            rows[int(mid)] = "%s | %s | %s | %s" % (mid, _dec(m["Date"])[:25], _dec(m["From"])[:45], _dec(m["Subject"])[:80])
+    return [rows[x] for x in sorted(rows, reverse=True)]
+
+
+def inbox(n=10, folder="INBOX", skip=0, query=""):
+    """n messages, newest first, one per line: id | date | from | subject. skip=50 gives the next older 50, and
+    query searches sender, subject and text, so an old email can be found. Read-only."""
+    n, skip = max(1, min(int(n), 50)), max(0, int(skip or 0))
     i = _imap()
     try:
-        i.select(folder, readonly=True)
-        ids = i.search(None, "ALL")[1][0].split()[-n:]
-        out = []
-        for mid in reversed(ids):
-            raw = i.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (DATE FROM SUBJECT)])")[1][0][1].decode("utf-8", "replace")
-            m = email.message_from_string(raw)
-            out.append("%s | %s | %s | %s" % (mid.decode(), _dec(m["Date"])[:25], _dec(m["From"])[:45], _dec(m["Subject"])[:80]))
-        return "\n".join(out) or "The folder is empty."
+        typ, _ = i.select('"%s"' % str(folder).replace('"', ""), readonly=True)
+        if typ != "OK":
+            raise ValueError("No such folder: %s" % folder)
+        q = str(query or "").strip()
+        if q:
+            qq = '"%s"' % q.replace("\\", "").replace('"', "")
+            ids = [int(x) for x in i.search(None, "OR", "OR", "FROM", qq, "SUBJECT", qq, "TEXT", qq)[1][0].split()]
+        else:
+            ids = [int(x) for x in i.search(None, "ALL")[1][0].split()]
+        total = len(ids)
+        chunk = ids[max(0, total - skip - n): total - skip] if total > skip else []
+        lines = _hdr_lines(i, chunk)
+        head = "%d message(s) %s; showing %d" % (total, ("matching '%s'" % q) if q else "in " + folder, len(lines))
+        if total > skip + n:
+            head += ". For older ones call again with skip=%d" % (skip + n)
+        return head + "\n" + ("\n".join(lines) if lines else "Nothing to show.")
     finally:
         i.logout()
 
@@ -60,12 +85,21 @@ def read(mid, folder="INBOX"):
         raise ValueError("id must be the number shown by inbox")
     i = _imap()
     try:
-        i.select(folder, readonly=True)
-        m = email.message_from_bytes(i.fetch(str(mid), "(BODY.PEEK[])")[1][0][1])
+        typ, _ = i.select('"%s"' % str(folder).replace('"', ""), readonly=True)
+        if typ != "OK":
+            raise ValueError("No such folder: %s" % folder)
+        data = i.fetch(str(mid), "(BODY.PEEK[])")[1]
+        raw = next((p[1] for p in data or [] if isinstance(p, tuple)), None)
+        if raw is None:
+            raise ValueError("No message with id %s in %s" % (mid, folder))
+        m = email.message_from_bytes(raw, policy=email.policy.default)   # the legacy parser has no get_body
         part = m.get_body(preferencelist=("plain", "html"))
         body = part.get_content() if part else "(no text part)"
+        if part is not None and part.get_content_type() == "text/html":
+            body = html.unescape(re.sub(r"<[^>]+>", "", re.sub(r"(?is)<(script|style).*?</\1>", "", body)))
+            body = re.sub(r"\n{3,}", "\n\n", body).strip()
         atts = [p.get_filename() for p in m.iter_attachments() if p.get_filename()]
-        return "From: %s\nTo: %s\nDate: %s\nSubject: %s\n%s\n%s" % (_dec(m["From"]), _dec(m["To"]), m["Date"], _dec(m["Subject"]),
+        return "From: %s\nTo: %s\nDate: %s\nSubject: %s\n%s\n%s" % (m["From"], m["To"], m["Date"], m["Subject"],
                                                                  ("Attachments: " + ", ".join(atts) + "\n") if atts else "", body[:8000])
     finally:
         i.logout()
