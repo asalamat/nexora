@@ -233,14 +233,14 @@ page('cockpit', 'Cockpit', root => {
   const firm = h('div', { class: 'two', style: 'margin-bottom:14px' }), approvals = h('div', { class: 'col', style: 'margin-bottom:14px' });
   root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), approvals, tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
   poll(async () => {
-    await loadAgents(); const f = S.fleet, g = f.gateway || {};
+    await loadAgents(); try { S.opsOpen = ((await api('/ops')).counts || {}).open || 0; } catch (e) { S.opsOpen = null; } const f = S.fleet, g = f.gateway || {};
     const hr = new Date().toLocaleString([], { timeZone: tzOf(), hour: 'numeric', hour12: false }) * 1;
     hello.textContent = (hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening') + (displayName() ? ', ' + displayName() : '');
     tiles.replaceChildren(
       tile('Working now', f.working_now, f.seats + ' agents'), tile('Active today', f.active_today),
       tile('Avg response', fmtDur(f.avg_response_s)), tile('Turns 24h', fmtN((f.turns_24h || {}).total)),
       tile('Messages 7d', fmtN(f.messages_7d)), tile('Tokens this month', fmtN(f.tokens_month), fmtN(f.hours_month) + ' h of sessions'),
-      tile('Missions', fmtN(f.missions_total)), tile('Gateway', g.running ? 'Up' : 'Down', Object.entries(g.platforms || {}).map(([k, v]) => k + ': ' + v).join(', ')));
+      tile('Missions', fmtN(f.missions_total)), tile('To review', fmtN(S.opsOpen), 'open problems and ideas'), tile('Gateway', g.running ? 'Up' : 'Down', Object.entries(g.platforms || {}).map(([k, v]) => k + ': ' + v).join(', ')));
     cards.replaceChildren(...S.agents.map(a => h('div', { class: 'card col' },
       h('div', { class: 'row' }, avatar(a), h('div', {}, h('strong', {}, a.name), h('div', { class: 'mute' }, a.model || '–')), h('div', { class: 'sp' }), pill(a.status, a.status_label)),
       h('div', { class: 'mute' }, a.role || ''), spark(a.stats.hourly_24h.agent),
@@ -877,6 +877,32 @@ page('mailbox', 'Mailbox', root => {
         h('div', { class: 'row' }, selAll, status, h('div', { class: 'sp' }), h('label', { style: 'margin:0' }, 'Import into'), target, btnSel, btnAll),
         rows, pager), view)));
   loadFolders();
+});
+page('review', 'Review', root => {
+  let st = localStorage.getItem('nx.review.st') || 'open', kind = '', data = null;
+  const list = h('div', { class: 'col' }), summary = h('div', { class: 'mute' });
+  const stBtns = ['open', 'fixed', 'ignored', 'all'].map(k => h('button', { class: 'btn', onclick: () => { st = k; localStorage.setItem('nx.review.st', k); load(); } }, k[0].toUpperCase() + k.slice(1)));
+  const kindSel = h('select', { 'aria-label': 'Kind', onchange: () => { kind = kindSel.value; draw(); } }, h('option', { value: '' }, 'All kinds'), ...['error', 'slow', 'friction', 'suggestion', 'quality'].map(k => h('option', { value: k }, k)));
+  const addSum = h('input', { placeholder: 'Add a problem or an idea of your own', 'aria-label': 'New item', style: 'flex:1' });
+  const sev = { high: 'bad', medium: 'warn', low: '' };
+  const setSt = (i, status) => act(null, async () => { await api('/ops/status', { id: i.id, status, note: status === 'fixed' ? (prompt('What fixed it? (optional)', '') || '') : '' }); await load(); });
+  function draw() {
+    if (!data) return;
+    const rows = data.issues.filter(i => !kind || i.kind === kind);
+    stBtns.forEach((b, n) => b.classList.toggle('pri', ['open', 'fixed', 'ignored', 'all'][n] === st));
+    const c = data.counts; summary.textContent = (c.open || 0) + ' open · ' + (c.fixed || 0) + ' fixed · ' + (c.ignored || 0) + ' ignored. The open list is also written to ' + data.file + ' for the next review.';
+    list.replaceChildren(...(rows.length ? rows.map(i => h('div', { class: 'card col' },
+      h('div', { class: 'row' }, h('span', { class: 'pill ' + (i.severity === 'high' ? 'failed' : i.severity === 'medium' ? 'pending' : '') }, i.severity), h('span', { class: 'chip' }, i.kind), h('b', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, i.summary),
+        h('span', { class: 'mute', style: 'white-space:nowrap' }, '×' + i.count)),
+      i.detail && i.detail !== i.summary ? h('div', { class: 'mute', style: 'overflow-wrap:anywhere;white-space:pre-wrap' }, i.detail.slice(0, 600)) : null,
+      h('div', { class: 'row' }, h('span', { class: 'mute' }, i.agent + (i.tool ? ' · ' + i.tool : '') + (i.matter ? ' · ' + i.matter : '') + ' · ' + i.source + ' · first ' + ago(i.first_at) + ' · last ' + ago(i.last_at) + (i.note ? ' · ' + i.note : '')), h('div', { class: 'sp' }),
+        i.status === 'open' ? [h('button', { class: 'btn', onclick: () => setSt(i, 'fixed') }, 'Fixed'), h('button', { class: 'btn', onclick: () => setSt(i, 'ignored') }, 'Ignore')] : h('button', { class: 'btn', onclick: () => setSt(i, 'open') }, 'Reopen')))) : [h('div', { class: 'mute' }, 'Nothing here. Agents log problems and ideas as they work, and the errors in every agent\'s log are collected every five minutes.')]));
+  }
+  async function load() { try { data = await api('/ops?status=' + st); draw(); } catch (e) { fail(e); } }
+  root.append(h('div', { class: 'row' }, h('div', {}, h('h1', {}, 'Review'), h('p', { class: 'sub' }, 'Everything that went wrong, ran slowly or could be better, in one list, worst first. Agents add to it themselves.')), h('div', { class: 'sp' }),
+    h('button', { class: 'btn', onclick: e => act(e.target, async () => { await api('/ops/harvest', {}); await load(); }, 'Collected the latest from the logs') }, 'Collect now')),
+    summary, h('div', { class: 'row' }, ...stBtns, kindSel), h('div', { class: 'row' }, addSum, h('button', { class: 'btn', onclick: e => addSum.value.trim() && act(e.target, async () => { await api('/ops/add', { summary: addSum.value, kind: 'suggestion', agent: 'operator' }); addSum.value = ''; await load(); }, 'Added') }, 'Add')), list);
+  poll(load, 20000);
 });
 page('customers', 'Customers', root => {
   let list = [], sel = null, q = '', st = '';

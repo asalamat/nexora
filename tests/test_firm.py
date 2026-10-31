@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import cases  # noqa: E402
 import firmail  # noqa: E402
 import mailbrowse as mailbox  # noqa: E402
+import ops  # noqa: E402
 
 
 class ApiError(Exception):
@@ -153,6 +154,21 @@ class ReadParserTest(unittest.TestCase):
             firmail._imap = old
         self.assertIn("Hello body", out)
         self.assertIn("Subject: Hi", out)
+
+
+class OpsParseTest(unittest.TestCase):
+    def test_tool_errors_and_slow_tools_are_recognised(self):
+        e = ops.LINE.match("2026-10-31 10:26:09,707 WARNING [20261030_175648_341f08] agent.tool_executor: Tool mcp__firm_mail__mail_read returned error (2.34s): {\"error\": \"x\"}")
+        self.assertEqual(e.group(2), "WARNING")
+        t = ops.TOOL_ERR.match(e.group(4))
+        self.assertEqual((t.group(1), t.group(2)), ("mcp__firm_mail__mail_read", "2.34"))
+        d = ops.LINE.match("2026-10-31 10:26:04,139 INFO [s] agent.tool_executor: tool mcp__firm_mail__mail_inbox completed (23.28s, 6346 chars)")
+        self.assertEqual(float(ops.TOOL_DONE.match(d.group(4)).group(2)), 23.28)
+
+    def test_the_same_error_has_one_fingerprint_and_noise_is_ignored(self):
+        self.assertEqual(ops._norm("Card t_0243 pid 245337 failed after 12s"), ops._norm("Card t_9999 pid 1 failed after 3s"))
+        self.assertTrue(ops.NOISE.search("[Telegram] Connecting to Telegram (attempt 1/8)"))
+        self.assertFalse(ops.NOISE.search("Tool search_files returned error"))
 
 
 class MailTest(unittest.TestCase):
