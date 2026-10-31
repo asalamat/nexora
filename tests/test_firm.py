@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
 import cases  # noqa: E402
 import firmail  # noqa: E402
+import mailbrowse as mailbox  # noqa: E402
 
 
 class ApiError(Exception):
@@ -112,6 +113,30 @@ class CasesTest(unittest.TestCase):
                          {"function": {"name": "terminal", "arguments": json.dumps({"command": "echo hi >> %s/M-1/D.md" % root})}}])
         self.assertEqual(cases._writes(wf, root), ["M-1/A.md"])
         self.assertEqual(sorted(cases._writes(sh, root)), ["M-1/B.md", "M-1/D.md"])  # a read is not a write
+
+
+class MailboxImportTest(unittest.TestCase):
+    RAW = (b"From: A <a@x.com>\r\nTo: b@y.com\r\nSubject: Re: Bail / hearing?\r\nDate: Fri, 30 Oct 2026 10:00:00 +0000\r\nMessage-ID: <m1@x>\r\n"
+           b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>Hello<br>there</p><script>x()</script>\r\n"
+           b"--B\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"../../evil name.pdf\"\r\n\r\nPDFDATA\r\n--B--\r\n")
+
+    def test_folder_names_decode_and_quote(self):
+        self.assertEqual(mailbox.decode_name("Caf&AOk- &- Co"), "Caf\u00e9 & Co")
+        self.assertEqual(mailbox._quote('a "b"'), '"a \\"b\\""')
+
+    def test_save_is_safe_and_not_repeated(self):
+        with tempfile.TemporaryDirectory() as t:
+            dest, index = Path(t), {}
+            self.assertEqual(mailbox._save_one(self.RAW, "Inbox", 7, dest, index), "saved")
+            self.assertEqual(mailbox._save_one(self.RAW, "Inbox", 7, dest, index), "skipped")
+            md = next(dest.glob("*.md")).read_text()
+            self.assertIn("Hello", md)
+            self.assertNotIn("x()", md)
+            atts = list((dest / "attachments").iterdir())
+            self.assertEqual(len(atts), 1)
+            self.assertEqual(atts[0].parent, dest / "attachments")   # a hostile file name cannot leave the folder
+            self.assertEqual(atts[0].read_bytes().strip(), b"PDFDATA")
+            self.assertEqual(len(list((dest / "eml").iterdir())), 1)
 
 
 class MailTest(unittest.TestCase):

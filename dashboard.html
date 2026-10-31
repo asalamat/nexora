@@ -794,6 +794,90 @@ page('cases', 'Case files', root => {
   poll(async () => { await load(); if (mode === 'all' && !F.q) await loadAll(true); }, 20000);
 });
 
+page('mailbox', 'Mailbox', root => {
+  let folders = [], folder = localStorage.getItem('nx.mail.folder') || '', pg = 1, q = '', data = null, picked = new Set(), cases = [], job = null, busy = false, open = 0;
+  const flist = h('div', { class: 'list col', style: 'max-height:70vh;overflow:auto' }), ffilter = h('input', { type: 'search', placeholder: 'Find a folder', 'aria-label': 'Find a folder', oninput: () => drawFolders() });
+  const search = h('input', { type: 'search', placeholder: 'Search this folder (sender, subject, text)', 'aria-label': 'Search this folder', style: 'flex:1', onkeydown: e => { if (e.key === 'Enter') doSearch(); } });
+  const rows = h('div', { class: 'col' }), pager = h('div', { class: 'row' }), view = h('div', { class: 'card col', style: 'display:none' }), status = h('div', { class: 'mute' }), prog = h('div', { class: 'col' });
+  const target = h('select', { 'aria-label': 'Import into', onchange: () => localStorage.setItem('nx.mail.target', target.value) });
+  const selAll = h('input', { type: 'checkbox', 'aria-label': 'Select all on this page', onchange: () => { (data ? data.messages : []).forEach(m => selAll.checked ? picked.add(m.uid) : picked.delete(m.uid)); drawRows(); } });
+  const btnSel = h('button', { class: 'btn pri', onclick: () => go(false) }, 'Import selected'), btnAll = h('button', { class: 'btn', onclick: () => go(true) }, 'Import everything in this list');
+  const where = () => target.value ? 'the case ' + target.value + ' (Emails folder)' : 'the Mailbox folder, filed by mail folder';
+  const bytes = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  async function go(all) {
+    const n = all ? data.total : picked.size;
+    if (!n) return fail(new Error('Pick at least one email first'));
+    if (!confirm('Import ' + n + ' email' + (n === 1 ? '' : 's') + (all ? ' (everything in this ' + (q ? 'search' : 'folder') + ')' : '') + ' from "' + label(folder) + '" into ' + where() + '?\n\nThe mailbox is only read: nothing is moved, deleted or marked read. An email already imported there is skipped.')) return;
+    await act(null, async () => { job = (await api('/mailbox/import', { folder, uids: all ? [] : [...picked], all, q, matter: target.value })).job; picked.clear(); drawRows(); trackJob(); }, null);
+  }
+  function trackJob() {
+    drawJob();
+    if (!job || job.state !== 'running') return;
+    setTimeout(async () => { try { job = (await api('/mailbox/job?id=' + job.id)).job; } catch (e) { return fail(e); } if (!document.body.contains(prog)) return; if (job.state !== 'running') toast('Import ' + job.state + ': ' + job.saved + ' saved, ' + job.skipped + ' already there' + (job.failed ? ', ' + job.failed + ' failed' : ''), !!job.failed || job.state === 'failed'); trackJob(); }, 1200);
+  }
+  function drawJob() {
+    if (!job) return prog.replaceChildren();
+    const pct = job.total ? 100 * job.done / job.total : 0, run = job.state === 'running';
+    prog.replaceChildren(h('div', { class: 'card col' },
+      h('div', { class: 'row' }, h('strong', {}, run ? 'Importing ' + job.done + ' of ' + job.total : 'Import ' + job.state), h('div', { class: 'sp' }),
+        run ? h('button', { class: 'btn bad', onclick: () => api('/mailbox/job/cancel', { id: job.id }).catch(fail) }, 'Stop') : h('button', { class: 'btn', onclick: () => { job = null; drawJob(); } }, 'Dismiss')),
+      bar(pct), h('div', { class: 'mute' }, job.saved + ' saved · ' + job.skipped + ' already imported · ' + job.failed + ' failed · into ' + job.where + (job.matter ? '' : ' (not tied to a case yet)')),
+      job.error ? h('div', { style: 'color:var(--bad)' }, job.error) : null, ...job.errors.slice(-3).map(e => h('div', { class: 'mute' }, '⚠ ' + e)),
+      !run && job.saved ? h('a', { class: 'btn', href: '#cases', onclick: () => { if (job.matter) { localStorage.setItem('nx.cases.mode', 'case'); localStorage.setItem('nx.cases.sel', job.matter); } else localStorage.setItem('nx.cases.mode', 'all'); } }, 'Open in Case files') : null));
+  }
+  const label = n => (folders.find(f => f.name === n) || {}).label || n;
+  function drawFolders() {
+    const t = ffilter.value.toLowerCase();
+    flist.replaceChildren(...folders.filter(f => !t || f.label.toLowerCase().includes(t)).map(f => h('button', { 'aria-pressed': String(f.name === folder), onclick: () => pick(f.name) },
+      h('span', {}, f.label), h('span', { class: 'mute', style: 'margin-left:auto' }, f.count == null ? '…' : fmtN(f.count)))));
+  }
+  function drawRows() {
+    if (!data) return;
+    const ms = data.messages;
+    selAll.checked = ms.length > 0 && ms.every(m => picked.has(m.uid));
+    rows.replaceChildren(...(ms.length ? ms.map(m => h('div', { class: 'row', style: 'padding:4px 0;border-bottom:1px solid var(--line,#3333)' },
+      h('input', { type: 'checkbox', checked: picked.has(m.uid), 'aria-label': 'Select ' + m.subject, onchange: e => { e.target.checked ? picked.add(m.uid) : picked.delete(m.uid); drawRows(); } }),
+      h('a', { href: '#mailbox', style: 'flex:1;min-width:0;cursor:pointer;overflow-wrap:anywhere', onclick: e => { e.preventDefault(); show(m.uid); } }, h('b', {}, m.subject), h('div', { class: 'mute' }, m.from)),
+      h('div', { class: 'mute', style: 'white-space:nowrap;text-align:right' }, (m.date || '').replace(/ [+-]\d{4}.*$/, '').slice(0, 22), h('div', {}, bytes(m.size))))) : [h('div', { class: 'mute' }, 'No emails here' + (q ? ' match that search.' : '.'))]));
+    status.textContent = data.total + ' email' + (data.total === 1 ? '' : 's') + (q ? ' match "' + q + '"' : ' in this folder') + (picked.size ? ' · ' + picked.size + ' selected' : '');
+    btnSel.textContent = picked.size ? 'Import ' + picked.size + ' selected' : 'Import selected'; btnAll.textContent = 'Import all ' + data.total + (q ? ' matches' : ' in this folder');
+    pager.replaceChildren(h('button', { class: 'btn', disabled: pg <= 1, onclick: () => load(pg - 1) }, '‹ Newer'), h('span', { class: 'mute' }, 'Page ' + data.page + ' of ' + data.pages), h('button', { class: 'btn', disabled: pg >= data.pages, onclick: () => load(pg + 1) }, 'Older ›'));
+  }
+  async function show(uid) {
+    const mine = ++open; view.style.display = ''; view.replaceChildren(h('div', { class: 'mute' }, 'Loading…'));
+    try {
+      const m = await api('/mailbox/message?folder=' + encodeURIComponent(folder) + '&uid=' + uid); if (mine !== open) return;
+      view.replaceChildren(h('div', { class: 'row' }, h('h3', { style: 'margin:0;overflow-wrap:anywhere' }, m.subject || '(no subject)'), h('div', { class: 'sp' }), h('button', { class: 'btn', onclick: () => { view.style.display = 'none'; } }, 'Close')),
+        h('div', { class: 'mute' }, 'From ' + m.from + ' · to ' + m.to + (m.cc ? ' · cc ' + m.cc : '') + ' · ' + m.date),
+        m.attachments.length ? h('div', {}, '📎 ', m.attachments.map(a => a.name + ' (' + bytes(a.size) + ')').join(', ')) : null,
+        h('pre', { style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:45vh;overflow:auto;margin:0' }, m.body),
+        h('div', { class: 'row' }, h('button', { class: 'btn pri', onclick: () => { picked = new Set([uid]); go(false); } }, 'Import this email')));
+    } catch (e) { fail(e); }
+  }
+  async function load(p) {
+    if (!folder) return; pg = p || 1; status.textContent = 'Loading…';
+    try { data = await api('/mailbox/messages?folder=' + encodeURIComponent(folder) + '&page=' + pg + '&q=' + encodeURIComponent(q)); drawRows(); } catch (e) { status.textContent = ''; rows.replaceChildren(h('div', { style: 'color:var(--bad)' }, e.message)); }
+  }
+  function doSearch() { q = search.value.trim(); picked.clear(); load(1); }
+  function pick(n) { folder = n; localStorage.setItem('nx.mail.folder', n); q = ''; search.value = ''; picked.clear(); view.style.display = 'none'; data = null; rows.replaceChildren(); drawFolders(); load(1); }
+  async function loadFolders() {
+    try {
+      const d = await api('/mailbox/folders'); folders = d.folders; drawFolders();
+      if (!d.counts_ready && document.body.contains(flist)) setTimeout(loadFolders, 6000);
+      if (!folder || !folders.some(f => f.name === folder)) folder = (folders[0] || {}).name || '';
+      if (!data && folder) load(1);
+    } catch (e) { flist.replaceChildren(h('div', { style: 'color:var(--bad)' }, e.message)); }
+  }
+  api('/cases').then(d => { cases = d.cases.filter(c => c.has_case); const keep = localStorage.getItem('nx.mail.target') || '';
+    target.replaceChildren(h('option', { value: '' }, 'Mailbox folder (no case yet)'), ...cases.map(c => h('option', { value: c.matter, selected: c.matter === keep }, 'Case ' + c.matter + (c.title ? ' · ' + c.title : '')))); }).catch(() => {});
+  root.append(h('h1', {}, 'Mailbox'), h('p', { class: 'sub' }, 'Browse every folder of the firm\'s Yahoo mailbox and bring emails into the case files. The mailbox is only read: nothing is moved, deleted or marked read.'), prog,
+    h('div', { class: 'two', style: 'grid-template-columns:280px 1fr' }, h('div', { class: 'card col' }, ffilter, flist),
+      h('div', { class: 'col' }, h('div', { class: 'card col' },
+        h('div', { class: 'row' }, search, h('button', { class: 'btn', onclick: doSearch }, 'Search'), h('button', { class: 'btn', onclick: () => { search.value = ''; doSearch(); } }, 'Clear')),
+        h('div', { class: 'row' }, selAll, status, h('div', { class: 'sp' }), h('label', { style: 'margin:0' }, 'Import into'), target, btnSel, btnAll),
+        rows, pager), view)));
+  loadFolders();
+});
 page('customers', 'Customers', root => {
   let list = [], sel = null, q = '', st = '';
   const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' }), dlg = h('dialog');
