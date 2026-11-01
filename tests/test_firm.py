@@ -251,5 +251,27 @@ class MailTest(unittest.TestCase):
             firmail.draft("a@b.com", "", "B")
 
 
+class AttachmentIndexTest(unittest.TestCase):
+    def test_zip_unpacked_and_listed(self):
+        import io, pathlib, tempfile, zipfile
+        import attachments
+        with tempfile.TemporaryDirectory() as d:
+            a = pathlib.Path(d) / "attachments"
+            a.mkdir()
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("notes.txt", "x" * 300)
+                z.writestr("../evil.txt", "no")
+                z.writestr("__MACOSX/._notes.txt", "junk")
+            (a / "5-ab12-Archive.zip").write_bytes(buf.getvalue())
+            (a / "5-ab12-logo.png").write_bytes(b"x" * 100)
+            r = attachments.index(d)
+            self.assertEqual(r["text"], 1)
+            self.assertFalse((pathlib.Path(d).parent / "evil.txt").exists())
+            md = (pathlib.Path(d) / "ATTACHMENTS.md").read_text()
+            self.assertIn("notes.txt", md)
+            self.assertNotIn("__MACOSX", md)
+
+
 if __name__ == "__main__":
     unittest.main()

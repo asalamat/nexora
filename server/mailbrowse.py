@@ -17,6 +17,7 @@ import secrets
 import threading
 import time
 
+import attachments
 import company
 import firmail
 import store
@@ -294,6 +295,10 @@ def _run(job, folder, uids, matter):
         finally:
             ipath.write_text(json.dumps(index))
             i.logout()
+        try:
+            job["attachments"] = attachments.index(dest)
+        except Exception as e:
+            job["errors"].append("attachments: %s" % e)
         if job["state"] == "running":
             job["state"] = "done"
         store.audit("operator", "mailbox.import", {"folder": folder, "matter": matter or "", "saved": job["saved"], "skipped": job["skipped"], "failed": job["failed"]})
@@ -325,6 +330,12 @@ def start_import(folder, uids, matter="", whole_folder=False, q=""):
         JOBS[job["id"]] = job
     company.spawn(_run, job, folder, uids, matter or "", daemon=True, name="mail-import").start()
     return job
+
+
+def _index_matter(matter):
+    if not matter:
+        raise ValueError("Say which case")
+    return attachments.index(target_dir(matter, ""))
 
 
 def _public(j):
@@ -366,6 +377,10 @@ def register(route, ApiError):
             raise ApiError(400, "Pick at least one email")
         job = guard(start_import, body.get("folder", ""), uids, str(body.get("matter") or "").strip(), bool(body.get("all")), str(body.get("q") or ""))
         return {"job": _public(job)}
+
+    @route("POST", "/api/mailbox/index")
+    def post_index(req, query, body):
+        return guard(_index_matter, str(body.get("matter") or "").strip())
 
     @route("GET", "/api/mailbox/job")
     def get_job(req, query, body):
