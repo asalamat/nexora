@@ -47,13 +47,20 @@ PY
     [ -d "$P" ] || continue
     P="${P%/}"; NAME="$(basename "$P")"; [ "$P" = "$HM" ] && NAME=default
     mkdir -p "$OUT/hermes/$NAME/memories"
-    for F in SOUL.md memories/USER.md memories/MEMORY.md; do
+    for F in SOUL.md config.yaml memories/USER.md memories/MEMORY.md; do
       [ -f "$P/$F" ] && cp -p "$P/$F" "$OUT/hermes/$NAME/$F"
     done
     # Long-term fact memory (the holographic store). Opened read-only and copied with sqlite's own backup,
     # because it is live and a plain copy can catch it mid write. Session databases stay excluded.
     if [ -f "$P/memory_store.db" ]; then
       python3 - "$P/memory_store.db" "$OUT/hermes/$NAME/memory_store.db" <<'PY'
+import sqlite3, sys
+src = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()
+PY
+    fi
+    # The task board (cards, runs, history) of the company, kept in the main Hermes home.
+    if [ "$P" = "$HM" ] && [ -f "$P/kanban.db" ]; then
+      python3 - "$P/kanban.db" "$OUT/hermes/$NAME/kanban.db" <<'PY'
 import sqlite3, sys
 src = sqlite3.connect("file:%s?mode=ro" % sys.argv[1], uri=True); dst = sqlite3.connect(sys.argv[2]); src.backup(dst); dst.close(); src.close()
 PY
