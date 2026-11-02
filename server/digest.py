@@ -18,7 +18,8 @@ PEOPLE: name - role (complainant, accused, officer, witness) as stated
 DATES/TIMES/PLACES: each with what happened, e.g. "2026-05-25 21:40, 12 Main St: officers arrive (p.3)"
 WHAT IS SAID: who said what, short, with a verbatim quote in "quotes" for anything important to guilt, injury, threats, consent, contact or breach
 EXHIBITS/ITEMS: photos, videos, 911 calls, seized items, medical records mentioned
-Put the page in brackets after every line, like (p.12). If the pages are only forms, headers or blanks, write: NOTHING SUBSTANTIVE.
+Put the page in brackets after every line, like (p.12). Forms: the tick marks in checkboxes cannot be seen in this text. Never list a form's options or conditions as if they apply; say "form, tick marks not visible" and note only what is filled in (names, dates, free text).
+If the pages are only forms, headers or blanks, write: NOTHING SUBSTANTIVE.
 
 PAGES:
 {text}"""
