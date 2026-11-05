@@ -326,5 +326,32 @@ class ProviderCheckTest(unittest.TestCase):
         self.assertTrue(rows["local"]["protected"])       # a local agent does not depend on credit
 
 
+class UsageTest(unittest.TestCase):
+    def test_used_cached_and_local_are_kept_apart(self):
+        import pathlib, sqlite3, tempfile, time, roster, usage
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            c = sqlite3.connect(d / "state.db")
+            c.execute("CREATE TABLE sessions(model TEXT, billing_base_url TEXT, input_tokens INT, output_tokens INT, cache_read_tokens INT, actual_cost_usd REAL, estimated_cost_usd REAL, started_at REAL)")
+            now = time.time()
+            c.execute("INSERT INTO sessions VALUES('claude-sonnet-5-5','https://api.anthropic.com',100,50,900,0.5,NULL,?)", (now - 60,))
+            c.execute("INSERT INTO sessions VALUES('qwen3.5-9b-64k','http://localhost:11434/v1',200,20,0,NULL,NULL,?)", (now - 60,))
+            c.execute("INSERT INTO sessions VALUES('claude-sonnet-5-5','https://api.anthropic.com',999,1,0,9,NULL,?)", (now - 40 * 86400,))   # too old
+            c.commit()
+            c.close()
+            old_seats, old_home = roster.seats, roster._home
+            roster.seats, roster._home = (lambda: ["default"]), (lambda p: d)
+            try:
+                w = usage.summary()["windows"][0]
+            finally:
+                roster.seats, roster._home = old_seats, old_home
+        self.assertEqual(w["sessions"], 2)
+        self.assertEqual(w["fresh"], 370)
+        self.assertEqual(w["cached"], 900)
+        self.assertEqual(w["local"], 220)
+        self.assertEqual(w["cloud_cache_pct"], 90.0)
+        self.assertEqual(w["cost_usd"], 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1063,8 +1063,18 @@ page('fleet', 'Fleet', root => {
 
 /* ---- health ---- */
 page('health', 'Health', root => {
-  const top = h('div', { class: 'tiles' }), charts = h('div', { class: 'two' }), tables = h('div', { class: 'two', style: 'margin-top:14px' }), diag = h('div', { class: 'card', style: 'margin-top:14px' });
-  root.append(h('h1', {}, 'Health'), h('p', { class: 'sub' }, 'What this machine is doing.'), top, charts, tables, diag);
+  const top = h('div', { class: 'tiles' }), charts = h('div', { class: 'two' }), tables = h('div', { class: 'two', style: 'margin-top:14px' }), diag = h('div', { class: 'card', style: 'margin-top:14px' }), usage = h('div', { class: 'card col', style: 'margin-top:14px' });
+  root.append(h('h1', {}, 'Health'), h('p', { class: 'sub' }, 'What this machine is doing.'), top, usage, charts, tables, diag);
+  poll(async () => {   // tokens used, and what was saved (cache, local models, digests)
+    let u; try { u = await api('/usage'); } catch (e) { usage.replaceChildren(h('div', { class: 'mute' }, 'Token use unavailable')); return; }
+    const w = u.windows, dg = u.digests || [];
+    usage.replaceChildren(h('h3', {}, 'Tokens used and saved'),
+      h('table', {}, h('thead', {}, h('tr', {}, ['', 'Sessions', 'Used', 'Full price', 'Saved by cache', 'Run locally (free)', 'Est. cost'].map(x => h('th', {}, x)))),
+        h('tbody', {}, ...w.map(x => h('tr', {}, h('td', {}, x.label), h('td', {}, fmtN(x.sessions)), h('td', {}, fmtN(x.used)), h('td', {}, fmtN(x.fresh)), h('td', {}, fmtN(x.cloud_cached) + ' (' + x.cloud_cache_pct + '% of cloud input)'), h('td', {}, fmtN(x.local)), h('td', {}, '$' + x.cost_usd.toFixed(2)))))),
+      h('div', { class: 'mute' }, 'Used = full-price tokens plus cached tokens. Cached tokens are read from the provider cache at a fraction of the price. Local tokens ran on this machine, with no cloud charge. Cost is the estimate Hermes records per session.'),
+      dg.length ? h('div', {}, h('strong', {}, 'Digests: '), dg.map(x => x.matter + ' / ' + x.name + ' saves about ' + fmtN(x.saved_per_read) + ' tokens each time an agent reads it (' + fmtN(x.original_tokens) + ' down to ' + fmtN(x.digest_tokens) + ')').join('; ')) : h('div', { class: 'mute' }, 'No digests yet.'),
+      h('div', {}, h('strong', {}, 'Heaviest agents, 30 days: '), (u.by_agent || []).slice(0, 5).map(a => a.agent + ' ' + fmtN(a.used)).join(' · ')));
+  }, 30000);
   poll(async () => {
     const d = await api('/health'), hs = d.history, last = a => a[a.length - 1];
     top.replaceChildren(tile('CPU', d.cpu.pct == null ? '–' : d.cpu.pct.toFixed(0) + '%', d.host.cores + ' cores · load ' + d.host.load.join(' ')), tile('Memory', d.memory.pct + '%', d.memory.used_gb + ' / ' + d.memory.total_gb + ' GB · agents ' + d.memory.agent_gb + ' GB'),
