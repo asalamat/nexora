@@ -230,8 +230,8 @@ const page = (id, label, fn) => PAGES.push({ id, label, fn });
 
 page('cockpit', 'Cockpit', root => {
   const hello = h('h1'), tiles = h('div', { class: 'tiles' }), meters = h('div', { class: 'card col' }), cards = h('div', { class: 'grid' }), ticker = h('div', { class: 'card' });
-  const firm = h('div', { class: 'two', style: 'margin-bottom:14px' }), approvals = h('div', { class: 'col', style: 'margin-bottom:14px' });
-  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), approvals, tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
+  const firm = h('div', { class: 'two', style: 'margin-bottom:14px' }), approvals = h('div', { class: 'col', style: 'margin-bottom:14px' }), models = h('div', { class: 'card col', style: 'margin-bottom:14px' });
+  root.append(hello, h('p', { class: 'sub' }, 'What the crew is doing right now.'), approvals, models, tiles, firm, h('div', { class: 'two' }, meters, ticker), h('h2', { style: 'margin-top:18px' }, 'The crew'), cards);
   poll(async () => {
     await loadAgents(); try { S.opsOpen = ((await api('/ops')).counts || {}).open || 0; } catch (e) { S.opsOpen = null; } const f = S.fleet, g = f.gateway || {};
     const hr = new Date().toLocaleString([], { timeZone: tzOf(), hour: 'numeric', hour12: false }) * 1;
@@ -250,6 +250,15 @@ page('cockpit', 'Cockpit', root => {
       h('h3', { style: 'margin-top:12px' }, 'Hand-offs'), ...(f.handoffs_recent || []).slice(0, 5).map(x => h('div', {}, h('span', { class: 'chip' }, x.from), ' → ', h('span', { class: 'chip' }, x.to), ' ', h('span', { class: 'mute' }, x.title))),
       !(f.handoffs_recent || []).length ? h('div', { class: 'mute' }, 'No hand-offs yet.') : null].filter(Boolean));
   }, 5000);
+  const drawModels = d => {   // is each cloud model usable, and who takes over if one is not
+    const unprotected = (d.failover || []).filter(c => !c.protected).map(c => c.agent), moved = (d.failover || []).filter(c => c.protected && c.fallback.length).length;
+    const btn = h('button', { class: 'ghost' }, 'Test now');
+    btn.onclick = () => act(btn, async () => drawModels(await api('/providers/test', {})), 'Checked');
+    models.replaceChildren(h('div', { class: 'row' }, h('strong', {}, 'Cloud models'), h('div', { class: 'sp' }), btn),
+      ...d.providers.map(p => h('div', { class: 'row' }, pill(p.state === 'ok' ? 'ok' : p.state === 'rate_limited' ? 'pending' : 'failed', p.state === 'ok' ? 'Working' : p.state === 'no_credit' ? 'Out of credit' : p.state.replace(/_/g, ' ')), h('strong', {}, p.label), h('span', { class: 'mute' }, p.state === 'ok' ? 'answers (' + p.ms + ' ms)' : p.message))),
+      h('div', { class: 'mute' }, unprotected.length ? 'No fallback for: ' + unprotected.join(', ') : moved + ' agents switch to the other provider by themselves if theirs runs out of credit or is down.'));
+  };
+  poll(async () => { try { drawModels(await api('/providers')); } catch (e) { models.replaceChildren(h('div', { class: 'mute' }, 'Model check unavailable')); } }, 600000);
   let apSig = '';
   poll(async () => {   // emails waiting for the operator: read, fix, approve and send, or cancel, right here
     let o; try { o = await api('/cases/overview'); } catch (e) { return; }

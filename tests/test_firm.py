@@ -273,5 +273,58 @@ class AttachmentIndexTest(unittest.TestCase):
             self.assertNotIn("__MACOSX", md)
 
 
+class ProviderCheckTest(unittest.TestCase):
+    def test_classify_out_of_credit_and_other_states(self):
+        import providers
+        self.assertEqual(providers.classify("anthropic", 400, '{"error":{"message":"Your credit balance is too low to access the Anthropic API"}}')[0], "no_credit")
+        self.assertEqual(providers.classify("openai", 429, '{"error":{"code":"insufficient_quota"}}')[0], "no_credit")
+        self.assertEqual(providers.classify("openai", 402, "")[0], "no_credit")
+        self.assertEqual(providers.classify("openai", 429, "slow down")[0], "rate_limited")
+        self.assertEqual(providers.classify("openai", 401, "bad key")[0], "bad_key")
+        self.assertEqual(providers.classify("anthropic", 529, "")[0], "down")
+        self.assertEqual(providers.classify("anthropic", 200, "{}")[0], "ok")
+
+    def test_probe_reports_each_state_without_leaking_the_key(self):
+        import io, urllib.error, providers
+        providers._key = lambda p: "sk-ant-usr-SECRETKEY"
+        seen = {}
+
+        def opener(req, timeout=0):
+            seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+            raise urllib.error.HTTPError(req.full_url, 400, "bad", {}, io.BytesIO(b'{"error":{"message":"Your credit balance is too low"}}'))
+        r = providers.probe("anthropic", opener=opener)
+        self.assertEqual(r["state"], "no_credit")
+        self.assertNotIn("SECRETKEY", json.dumps(r))
+        self.assertIn("authorization", seen["headers"])          # a login-style key goes the way Hermes sends it
+        self.assertIn("claude-code", seen["headers"]["anthropic-beta"])
+
+        def down(req, timeout=0):
+            raise OSError("no route")
+        self.assertEqual(providers.probe("openai", opener=down)["state"], "unreachable")
+        providers._key = lambda p: ""
+        self.assertEqual(providers.probe("openai")["state"], "no_key")
+
+    def test_failover_coverage_reads_profile_configs(self):
+        import pathlib, tempfile, providers, roster
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            (d / "config.yaml").write_text("model:\n  default: claude-opus-5-5\n  provider: anthropic\nfallback_model:\n  - provider: custom\n    model: gpt-5.2\n    base_url: https://api.openai.com/v1\n")
+            (d / "profiles" / "alone").mkdir(parents=True)
+            (d / "profiles" / "alone" / "config.yaml").write_text("model:\n  default: gpt-5.2\n  provider: custom\n  base_url: https://api.openai.com/v1\n")
+            (d / "profiles" / "local").mkdir()
+            (d / "profiles" / "local" / "config.yaml").write_text("model:\n  default: qwen\n  provider: custom\n  base_url: http://localhost:11434/v1\n")
+            old_seats, old_home = roster.seats, roster._home
+            roster.seats = lambda: ["default", "alone", "local"]
+            roster._home = lambda p: d if p == "default" else d / "profiles" / p
+            try:
+                rows = {r["agent"]: r for r in providers.coverage()}
+            finally:
+                roster.seats, roster._home = old_seats, old_home
+        self.assertTrue(rows["lead"]["protected"])
+        self.assertEqual(rows["lead"]["fallback"][0]["provider"], "openai")
+        self.assertFalse(rows["alone"]["protected"])      # a cloud agent with no fallback is flagged
+        self.assertTrue(rows["local"]["protected"])       # a local agent does not depend on credit
+
+
 if __name__ == "__main__":
     unittest.main()

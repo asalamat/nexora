@@ -304,6 +304,14 @@ def _firm_checks(chk, ros):
         r = subprocess.run(["journalctl", "-u", "ollama", "--since", "1 hour ago", "--no-pager", "-q"], capture_output=True, text=True, timeout=10)
         n = r.stdout.count("truncated = 1") if r.returncode == 0 else 0
         chk("Local model context", n == 0, "no prompt was cut short in the last hour" if n == 0 else "%d prompts were cut short in the last hour, so an agent may have stopped mid-answer" % n)
+    try:
+        import providers
+        bad = [p for p in providers.status() if p["state"] not in ("ok", "rate_limited")]
+        chk("Cloud models", not bad, "Claude and OpenAI both answer" if not bad else "; ".join("%s: %s" % (p["label"], p["message"]) for p in bad))
+        open_ = [c["agent"] for c in providers.coverage() if not c["protected"]]
+        chk("Model failover", not open_, "every cloud agent has a fallback on the other provider" if not open_ else "no fallback for: " + ", ".join(open_))
+    except Exception:
+        pass
     kdb = roster.HERMES / "kanban.db"
     if kdb.exists():
         k = sqlite3.connect("file:%s?mode=ro" % kdb, uri=True, timeout=5)
