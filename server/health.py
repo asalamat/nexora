@@ -309,7 +309,7 @@ def _firm_checks(chk, ros):
         bad = [p for p in providers.status() if p["state"] not in ("ok", "rate_limited")]
         chk("Cloud models", not bad, "Claude and OpenAI both answer" if not bad else "; ".join("%s: %s" % (p["label"], p["message"]) for p in bad))
         open_ = [c["agent"] for c in providers.coverage() if not c["protected"]]
-        chk("Model failover", not open_, "every cloud agent has a fallback on the other provider" if not open_ else "no fallback for: " + ", ".join(open_))
+        chk("Model failover", not open_, "every cloud agent falls back to a model if its provider fails" if not open_ else "no fallback for: " + ", ".join(open_))
     except Exception:
         pass
     kdb = roster.HERMES / "kanban.db"

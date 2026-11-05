@@ -127,7 +127,7 @@ def coverage():
         main = _provider_of(m)
         chain = [{"model": e.get("model"), "provider": _provider_of(e)} for e in _chain(cfg)]
         rows.append({"agent": "lead" if p == "default" else p, "model": m.get("default") or m.get("model"), "provider": main, "fallback": chain,
-                     "protected": main == "local" or any(c["provider"] != main for c in chain)})
+                     "protected": main == "local" or any(c["provider"] != main for c in chain), "falls_back_local": any(c["provider"] == "local" for c in chain)})
     return rows
 
 

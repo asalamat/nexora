@@ -256,7 +256,7 @@ page('cockpit', 'Cockpit', root => {
     btn.onclick = () => act(btn, async () => drawModels(await api('/providers/test', {})), 'Checked');
     models.replaceChildren(h('div', { class: 'row' }, h('strong', {}, 'Cloud models'), h('div', { class: 'sp' }), btn),
       ...d.providers.map(p => h('div', { class: 'row' }, pill(p.state === 'ok' ? 'ok' : p.state === 'rate_limited' ? 'pending' : 'failed', p.state === 'ok' ? 'Working' : p.state === 'no_credit' ? 'Out of credit' : p.state.replace(/_/g, ' ')), h('strong', {}, p.label), h('span', { class: 'mute' }, p.state === 'ok' ? 'answers (' + p.ms + ' ms)' : p.message))),
-      h('div', { class: 'mute' }, unprotected.length ? 'No fallback for: ' + unprotected.join(', ') : moved + ' agents switch to the other provider by themselves if theirs runs out of credit or is down.'));
+      h('div', { class: 'mute' }, unprotected.length ? 'No fallback for: ' + unprotected.join(', ') : moved + ' agents switch to a fallback model by themselves if their provider runs out of credit or is down (local models stay on this machine).'));
   };
   poll(async () => { try { drawModels(await api('/providers')); } catch (e) { models.replaceChildren(h('div', { class: 'mute' }, 'Model check unavailable')); } }, 600000);
   let apSig = '';
