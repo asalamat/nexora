@@ -355,3 +355,19 @@ class UsageTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HealthFixTest(unittest.TestCase):
+    def test_local_context_fix_ignores_the_fallback_block(self):
+        """A cloud agent names Ollama only in fallback_model: its primary model must stay as it is."""
+        import tempfile, pathlib, roster, healthctl
+        d = pathlib.Path(tempfile.mkdtemp())
+        f = d / "config.yaml"
+        f.write_text('model:\n  default: "claude-opus-5-5"\n  provider: "anthropic"\nfallback_model:\n  - provider: custom\n    model: qwen3.5-unc-64k\n    base_url: http://localhost:11434/v1\n')
+        old = healthctl._configs
+        healthctl._configs = lambda: [("x", f)]
+        try:
+            self.assertEqual(healthctl.fix_local_context(), [])
+        finally:
+            healthctl._configs = old
+        self.assertIn("claude-opus-5-5", f.read_text())
