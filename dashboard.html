@@ -915,6 +915,36 @@ page('review', 'Review', root => {
     summary, h('div', { class: 'row' }, ...stBtns, kindSel), h('div', { class: 'row' }, addSum, h('button', { class: 'btn', onclick: e => addSum.value.trim() && act(e.target, async () => { await api('/ops/add', { summary: addSum.value, kind: 'suggestion', agent: 'operator' }); addSum.value = ''; await load(); }, 'Added') }, 'Add')), list);
   poll(load, 20000);
 });
+page('leads', 'Leads', root => {
+  let data = null, kind = '', town = '', industry = '';
+  const tiles = h('div', { class: 'row' }), charts = h('div', { class: 'two' }), list = h('div', { class: 'col' }), about = h('div', { class: 'mute' });
+  const sel = (label, set) => h('select', { 'aria-label': label, onchange: e => { set(e.target.value); draw(); } });
+  const kindSel = sel('Kind', v => kind = v), townSel = sel('Town', v => town = v), indSel = sel('Industry', v => industry = v);
+  const fill = (s, all, items) => { const cur = s.value; s.replaceChildren(h('option', { value: '' }, all), ...items.map(([k, n]) => h('option', { value: k }, k + ' (' + n + ')'))); s.value = cur; };
+  const chart = (title, rows, pick) => h('div', { class: 'card col' }, h('b', {}, title),
+    ...(rows.length ? rows.map(([k, n]) => h('div', { class: 'col', style: 'gap:3px;cursor:pointer', onclick: () => pick(k) },
+      h('div', { class: 'row' }, h('span', { style: 'flex:1' }, k), h('b', {}, String(n))), h('div', { class: 'bar' }, h('i', { style: 'width:' + Math.round(100 * n / rows[0][1]) + '%' })))) : [h('div', { class: 'mute' }, 'Nothing yet')]));
+  function draw() {
+    if (!data) return;
+    const rows = data.leads.filter(x => (!kind || x.kind === kind) && (!town || x.town === town) && (!industry || x.industry === industry));
+    tiles.replaceChildren(...[['Customers', data.customers], ['Partner MSPs', data.partners], ['Towns', data.by_town.length]].map(([k, n]) => h('div', { class: 'card', style: 'min-width:130px' }, h('div', { class: 'mute' }, k), h('div', { style: 'font-size:28px;font-weight:700' }, String(n)))));
+    charts.replaceChildren(chart('By town (click to filter)', data.by_town, k => { town = town === k ? '' : k; townSel.value = town; draw(); }),
+      chart('Customers by industry (click to filter)', data.by_industry, k => { industry = industry === k ? '' : k; indSel.value = industry; kind = 'customer'; kindSel.value = 'customer'; draw(); }));
+    fill(townSel, 'All towns', data.by_town); fill(indSel, 'All industries', data.by_industry);
+    about.textContent = data.notes.map(n => n.file + ' (updated ' + ago(n.updated) + '): ' + n.about).join('  ·  ');
+    list.replaceChildren(...(rows.length ? rows.map(x => h('div', { class: 'card col' },
+      h('div', { class: 'row' }, h('span', { class: 'chip' }, x.kind === 'customer' ? 'Customer' : 'Partner'), h('b', { style: 'flex:1;min-width:0;overflow-wrap:anywhere' }, x.name), h('span', { class: 'mute' }, x.town + (x.kind === 'customer' ? ' · ' + x.industry : '') + ' · staff: ' + x.size)),
+      x.text ? h('div', { style: 'overflow-wrap:anywhere' }, x.text) : null,
+      x.why ? h('div', { class: 'mute', style: 'overflow-wrap:anywhere' }, 'Why: ' + x.why) : null,
+      x.contact ? h('div', { class: 'mute', style: 'overflow-wrap:anywhere' }, 'Published contact: ' + x.contact) : null,
+      h('div', { class: 'row' }, ...x.links.map(u => h('a', { href: u, target: '_blank', rel: 'noopener noreferrer', style: 'overflow-wrap:anywhere' }, u.replace(/^https?:\/\/(www\.)?/, '').slice(0, 60)))))) : [empty('No leads match. Lead Generation writes its results to a note named like "... leads" in the company notes, and they appear here.')]));
+  }
+  async function load() { try { data = await api('/leads'); draw(); } catch (e) { fail(e); } }
+  kindSel.append(h('option', { value: '' }, 'Customers and partners'), h('option', { value: 'customer' }, 'Customers'), h('option', { value: 'partner' }, 'Partner MSPs'));
+  root.append(h('h1', {}, 'Leads'), h('p', { class: 'sub' }, 'Prospects the agents found, read from their notes. Research only: nobody has been contacted, and headcounts are estimates until confirmed.'),
+    tiles, charts, about, h('div', { class: 'row' }, kindSel, townSel, indSel), list);
+  poll(load, 30000);
+}, 'general');
 page('customers', 'Customers', root => {
   let list = [], sel = null, q = '', st = '';
   const listEl = h('div', { class: 'list col' }), view = h('div', { class: 'col' }), dlg = h('dialog');

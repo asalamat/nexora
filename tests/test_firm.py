@@ -371,3 +371,17 @@ class HealthFixTest(unittest.TestCase):
         finally:
             healthctl._configs = old
         self.assertIn("claude-opus-5-5", f.read_text())
+
+
+class LeadsNoteTest(unittest.TestCase):
+    NOTE = ("# Leads\n\nProspects for X.\n\n## List A - Customers\n\n1. Oasis LLP (CPA firm) - Markham / Richmond Hill office\n   - Does: audit and tax.\n"
+            "   - Why it likely needs IT: about 13 named staff.\n   - Evidence: https://oasisllp.ca/team/\n   - Published contact: 905-000-0000.\n\n"
+            "## List B - Partners\n\n1. Logics Technology - Richmond Hill. Size unknown. Managed IT. Source: https://logics.example/\n")
+
+    def test_rows_read_back_from_the_note(self):
+        import leads
+        rows, _ = leads.parse(self.NOTE)
+        a, b = rows
+        self.assertEqual((a["kind"], a["name"], a["town"], a["industry"], a["size"]), ("customer", "Oasis LLP", "Markham", "Accounting", "13"))
+        self.assertEqual(a["links"], ["https://oasisllp.ca/team/"])
+        self.assertEqual((b["kind"], b["name"], b["town"]), ("partner", "Logics Technology", "Richmond Hill"))
