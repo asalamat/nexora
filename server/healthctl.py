@@ -12,6 +12,14 @@ import re
 import shutil
 import sys
 
+# An agent's shell has HERMES_HOME set to its own profile folder and may use another python: undo both, or Main looks broken.
+_h = os.environ.get("HERMES_HOME", "")
+if "/profiles/" in _h:
+    os.environ["HERMES_HOME"] = _h.split("/profiles/")[0]
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    os.execv("/usr/bin/python3", ["/usr/bin/python3"] + sys.argv)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 LOCAL = ("    - provider: custom\n      model: qwen3.5-unc-64k\n      base_url: http://localhost:11434/v1\n"
          "      api_key: ollama\n      context_length: 65536\n")
