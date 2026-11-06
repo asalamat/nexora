@@ -85,6 +85,7 @@ def leads():
         files = []
     for f in files:
         r, note = parse(f.read_text(encoding="utf-8", errors="replace"))
+        r = [x for x in r if x["kind"] == "customer"]   # this company sells only CortexHQ.AI's own services: partner MSPs are not shown
         for x in r:
             x["file"] = f.name
         rows += r
@@ -97,7 +98,7 @@ def leads():
         return sorted(out.items(), key=lambda kv: -kv[1])
     return {"leads": rows, "notes": notes, "now": time.time(),
             "by_town": count("town"), "by_industry": count("industry", "customer"),
-            "customers": sum(x["kind"] == "customer" for x in rows), "partners": sum(x["kind"] == "partner" for x in rows)}
+            "customers": len(rows)}
 
 
 def register(route, ApiError):
