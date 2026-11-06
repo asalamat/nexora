@@ -81,7 +81,7 @@ def companies(include_archived=False):
                             key=lambda kv: kv[1].get("created_at", 0)):
         base = ROOT / slug
         out.append({"slug": slug, "name": str(rec.get("name") or slug)[:60], "created_at": rec.get("created_at", 0),
-                    "archived": bool(rec.get("archived")), "hermes": str(base / "hermes"),
+                    "archived": bool(rec.get("archived")), "kind": str(rec.get("kind") or "general"), "hermes": str(base / "hermes"),
                     "data": str(base / "data"), "vault": str(base / "vault")})
     return [c for c in out if include_archived or not c["archived"]]
 
@@ -267,7 +267,7 @@ def archive(slug, on=True):
 
 
 def public(c):
-    return {k: c[k] for k in ("slug", "name", "created_at", "archived")} | {"hermes": c["hermes"], "vault": c["vault"]}
+    return {k: c[k] for k in ("slug", "name", "created_at", "archived")} | {"kind": c.get("kind") or "general", "hermes": c["hermes"], "vault": c["vault"]}
 
 
 # -- routes ---------------------------------------------------------------------

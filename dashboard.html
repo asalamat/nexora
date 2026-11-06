@@ -226,7 +226,9 @@ function poll(fn, ms) {
 
 /* ---------- pages ---------- */
 const PAGES = [];
-const page = (id, label, fn) => PAGES.push({ id, label, fn });
+const page = (id, label, fn, only) => PAGES.push({ id, label, fn, only });   // only: the business type that gets this page; none = every company
+const kindOf = () => { const c = (S.companies || []).find(x => x.slug === S.company); return c ? c.kind : 'general'; };
+const visible = () => PAGES.filter(p => !p.only || p.only === kindOf());
 
 page('cockpit', 'Cockpit', root => {
   const hello = h('h1'), tiles = h('div', { class: 'tiles' }), meters = h('div', { class: 'card col' }), cards = h('div', { class: 'grid' }), ticker = h('div', { class: 'card' });
@@ -689,7 +691,7 @@ page('evidence', 'Evidence', root => {
       i.status === 'held' ? h('button', { class: 'btn bad', onclick: e => { const r = prompt('Why is ' + i.ref + ' being withdrawn? The file is kept either way.'); r && act(e.target, async () => { await api('/evidence/withdraw', { ref: i.ref, reason: r }); await load(); }); } }, 'Withdraw') : null)) : [h('div', { class: 'mute' }, 'Nothing stored yet.')]));
   }
   load().catch(fail);
-});
+}, 'law');
 
 page('cases', 'Case files', root => {
   let list = [], sel = localStorage.getItem('nx.cases.sel') || '', cur = null, q = '', dirty = false;
@@ -801,7 +803,7 @@ page('cases', 'Case files', root => {
   load().then(() => sel && list.some(c => c.matter === sel) ? open(sel) : view.append(empty('Pick a case file, or create one.'))).catch(fail);
   setMode(mode);
   poll(async () => { await load(); if (mode === 'all' && !F.q) await loadAll(true); }, 20000);
-});
+}, 'law');
 
 page('mailbox', 'Mailbox', root => {
   let folders = [], folder = localStorage.getItem('nx.mail.folder') || '', pg = 1, q = '', data = null, picked = new Set(), cases = [], job = null, busy = false, open = 0;
@@ -886,7 +888,7 @@ page('mailbox', 'Mailbox', root => {
         h('div', { class: 'row' }, selAll, status, h('div', { class: 'sp' }), h('label', { style: 'margin:0' }, 'Import into'), target, btnSel, btnAll),
         rows, pager), view)));
   loadFolders();
-});
+}, 'law');
 page('review', 'Review', root => {
   let st = localStorage.getItem('nx.review.st') || 'open', kind = '', data = null;
   const list = h('div', { class: 'col' }), summary = h('div', { class: 'mute' });
@@ -1291,7 +1293,7 @@ function header() {
 function tick() { $('#time').textContent = new Date().toLocaleTimeString([], { timeZone: tzOf(), hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
 function route() {
   cleanups.forEach(f => { try { f(); } catch (e) { } }); cleanups = [];
-  const id = location.hash.slice(1) || 'cockpit', p = PAGES.find(x => x.id === id) || PAGES[0];
+  const id = location.hash.slice(1) || 'cockpit', p = visible().find(x => x.id === id) || PAGES[0];
   $('#nav').querySelectorAll('a').forEach(a => a.getAttribute('href') === '#' + p.id ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'));
   const main = $('#main'); main.replaceChildren(); document.title = p.label + ' · NEXORA';
   try { p.fn(main); } catch (e) { main.append(empty('This page failed to load: ' + e.message)); console.error(e); }
@@ -1303,8 +1305,8 @@ async function pulse() {
   } catch (e) { if (++S.fails >= 2) $('#banner').classList.add('on'); }
 }
 (async () => {
-  $('#nav').append(h('div', { class: 'brand' }, 'NEXORA'), ...PAGES.map(p => h('a', { href: '#' + p.id }, p.label)));
   try { await loadCompanies(); } catch (e) { }
+  $('#nav').append(h('div', { class: 'brand' }, 'NEXORA'), ...visible().map(p => h('a', { href: '#' + p.id }, p.label)));
   try { await loadSettings(); } catch (e) { }
   header(); tick(); setInterval(tick, 1000); pulse(); setInterval(pulse, 5000); setInterval(() => loadSettings().then(header).catch(() => { }), 60000);
   addEventListener('hashchange', route); route();
