@@ -1,7 +1,10 @@
-"""The law firm's Yahoo mailbox: list, read and send. Used by the mail tools the agents call and by bin/yahoo-mail.py.
+"""A company's mailbox: list, read and send. Used by the mail tools the agents call and by bin/yahoo-mail.py.
 
-The login is read from ~/.config/himalaya/yahoo.pass and never printed. Sending needs a named approver, is logged
-to the vault (NEXORA/Email-log.md) and is copied to Yahoo's Sent folder.
+The law firm's is Yahoo (the defaults below). Any other company has its own <companies>/<slug>/mail.json:
+  {"user": "me@gmail.com", "pass_file": "~/.config/nexora/x.pass", "imap": "imap.gmail.com", "smtp": "smtp.gmail.com", "append_sent": false}
+The login is read from the pass file and never printed. Sending needs a named approver, is logged to the company's
+vault (NEXORA/Email-log.md) and, where the provider does not do it itself (Yahoo), is copied to the Sent folder.
+A company without a mail.json has no mailbox: it never falls back to the law firm's.
 """
 import email
 import email.header
@@ -26,13 +29,41 @@ LOG = pathlib.Path(os.environ.get("NEXORA_MAIL_LOG") or pathlib.Path.home() / "n
 ADDR = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
 
+def _acct():
+    """The account of the current company (NEXORA_COMPANY in an agent's tool process, else the request's company)."""
+    slug = os.environ.get("NEXORA_COMPANY") or ""
+    if not slug:
+        try:
+            import company
+            slug = company.current_slug()
+        except Exception:
+            slug = ""
+    default = {"user": USER, "pass": _PASS, "imap": "imap.mail.yahoo.com", "smtp": "smtp.mail.yahoo.com", "append_sent": True, "log": LOG, "drafts": DRAFTS, "env": ENV}
+    if slug in ("", "main", "lawfirm"):
+        return default
+    import company
+    base = company.ROOT / slug
+    try:
+        cfg = json.loads((base / "mail.json").read_text())
+        user = cfg["user"]
+    except (OSError, ValueError, KeyError):
+        raise RuntimeError("No email account is set up for this company yet")
+    return {"user": user, "pass": pathlib.Path(os.path.expanduser(cfg.get("pass_file") or "")), "imap": cfg.get("imap") or "imap.gmail.com",
+            "smtp": cfg.get("smtp") or "smtp.gmail.com", "append_sent": bool(cfg.get("append_sent", False)),
+            "log": base / "vault" / "NEXORA" / "Email-log.md", "drafts": base / "mail-drafts.json", "env": base / "hermes" / ".env"}
+
+
 def _pw():
-    return _PASS.read_text().strip()
+    try:
+        return _acct()["pass"].read_text().strip()
+    except OSError:
+        raise RuntimeError("The mailbox password is not saved yet")
 
 
 def _imap():
-    i = imaplib.IMAP4_SSL("imap.mail.yahoo.com", 993, timeout=30)
-    i.login(USER, _pw())
+    a = _acct()
+    i = imaplib.IMAP4_SSL(a["imap"], 993, timeout=30)
+    i.login(a["user"], _pw())
     return i
 
 
@@ -116,25 +147,27 @@ def _send(to, subject, body, approved_by, matter="", cc=""):
         raise ValueError("subject and body are required")
     to = to.strip()
     m = EmailMessage()
-    m["From"], m["To"], m["Subject"] = USER, to, str(subject).strip()
-    m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid(domain="yahoo.com")
+    a = _acct()
+    m["From"], m["To"], m["Subject"] = a["user"], to, str(subject).strip()
+    m["Date"], m["Message-ID"] = formatdate(localtime=True), make_msgid(domain=a["user"].split("@")[-1])
     if cc:
         m["Cc"] = cc.strip()
     m.set_content(str(body).replace("\\n", "\n"))
-    with smtplib.SMTP_SSL("smtp.mail.yahoo.com", 465, timeout=30) as s:
-        s.login(USER, _pw())
+    with smtplib.SMTP_SSL(a["smtp"], 465, timeout=30) as s:
+        s.login(a["user"], _pw())
         s.send_message(m)
     note = ""
-    try:  # Yahoo does not file SMTP sends in Sent by itself
-        i = _imap()
-        try:
-            i.append("Sent", "\\Seen", imaplib.Time2Internaldate(time.time()), m.as_bytes())
-        finally:
-            i.logout()
+    try:  # Yahoo does not file SMTP sends in Sent by itself; Gmail does
+        if a["append_sent"]:
+            i = _imap()
+            try:
+                i.append("Sent", "\\Seen", imaplib.Time2Internaldate(time.time()), m.as_bytes())
+            finally:
+                i.logout()
     except Exception as e:
         note = " (not copied to the Sent folder: %s)" % e
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with open(LOG, "a", encoding="utf-8") as f:
+    a["log"].parent.mkdir(parents=True, exist_ok=True)
+    with open(a["log"], "a", encoding="utf-8") as f:
         f.write("- %s · to %s%s · \"%s\" · matter %s · approved by %s\n" % (time.strftime("%Y-%m-%d %H:%M"), to, " cc " + cc if cc else "",
                 str(subject).strip()[:100], matter or "-", approved_by))
     return "Sent to " + to + note
@@ -148,7 +181,11 @@ MAX_TRIES = 3
 
 
 def _env(key):
-    for line in ENV.read_text().splitlines():
+    try:
+        lines = _acct()["env"].read_text().splitlines()
+    except OSError:
+        return ""
+    for line in lines:
         if line.startswith(key + "="):
             return line.split("=", 1)[1].strip().strip("\"'")
     return ""
@@ -156,24 +193,25 @@ def _env(key):
 
 def _load():
     try:
-        return json.loads(DRAFTS.read_text())
+        return json.loads(_acct()["drafts"].read_text())
     except (OSError, ValueError):
         return {}
 
 
 def _save(d):
-    DRAFTS.parent.mkdir(parents=True, exist_ok=True)
-    tmp = DRAFTS.with_name(DRAFTS.name + ".tmp")
+    dst = _acct()["drafts"]
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(d, f)
-    os.replace(tmp, DRAFTS)
+    os.replace(tmp, dst)
 
 
 def _telegram(text):
     token, chat = _env("TELEGRAM_BOT_TOKEN"), _env("TELEGRAM_ALLOWED_USERS").split(",")[0].strip()
     if not token or not chat:
-        raise RuntimeError("Telegram is not set up for the law firm, so the operator cannot be asked to approve")
+        raise RuntimeError("Telegram is not set up for this company")
     data = urllib.parse.urlencode({"chat_id": chat, "text": text[:4000]}).encode()
     with urllib.request.urlopen(urllib.request.Request("https://api.telegram.org/bot%s/sendMessage" % token, data=data), timeout=20) as r:
         if r.status != 200:
@@ -199,9 +237,12 @@ def draft(to, subject, body, matter="", cc=""):
     d[did] = {"to": to.strip(), "subject": str(subject).strip(), "body": str(body).replace("\\n", "\n"), "matter": matter or "", "cc": cc or "",
               "code_hash": _hash(code), "tries": 0, "at": time.time()}
     _save(d)
-    _telegram("EMAIL FOR YOUR APPROVAL (%s)\nFrom: %s\nTo: %s%s\nSubject: %s\nMatter: %s\n\n%s\n\n"
-              "To send it: press Approve on the dashboard first page, or tell the Lead: send %s with code %s\nTo stop it, ignore this or say cancel %s." %
-              (did, USER, to.strip(), "\nCc: " + cc if cc else "", d[did]["subject"], matter or "-", d[did]["body"][:2500], did, code, did))
+    try:
+        _telegram("EMAIL FOR YOUR APPROVAL (%s)\nFrom: %s\nTo: %s%s\nSubject: %s\nMatter: %s\n\n%s\n\n"
+                  "To send it: press Approve on the dashboard first page, or tell the Lead: send %s with code %s\nTo stop it, ignore this or say cancel %s." %
+                  (did, _acct()["user"], to.strip(), "\nCc: " + cc if cc else "", d[did]["subject"], matter or "-", d[did]["body"][:2500], did, code, did))
+    except RuntimeError:   # no Telegram bot yet: the draft still waits, and the operator approves it on the dashboard
+        return "Draft %s is waiting for the operator, who approves it on the dashboard first page (Cockpit). Do not send it yourself." % did
     return "Draft %s is waiting. The operator has been sent the full text on Telegram with a code. Do not send it yourself: ask the operator to reply with the code, then call mail_send with the draft id and that code." % did
 
 

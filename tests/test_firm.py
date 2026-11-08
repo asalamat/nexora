@@ -385,3 +385,22 @@ class LeadsNoteTest(unittest.TestCase):
         self.assertEqual((a["kind"], a["name"], a["town"], a["industry"], a["size"]), ("customer", "Oasis LLP", "Markham", "Accounting", "13"))
         self.assertEqual(a["links"], ["https://oasisllp.ca/team/"])
         self.assertEqual((b["kind"], b["name"], b["town"]), ("partner", "Logics Technology", "Richmond Hill"))
+
+
+class CompanyMailTest(unittest.TestCase):
+    def test_other_company_has_its_own_account_and_never_the_law_firms(self):
+        import json, pathlib, tempfile, company, firmail
+        root = pathlib.Path(tempfile.mkdtemp())
+        old, company.ROOT = company.ROOT, root
+        try:
+            with company.use("acme"):
+                with self.assertRaises(RuntimeError):
+                    firmail._acct()                      # no mail.json: no mailbox, and not the law firm's
+                (root / "acme").mkdir()
+                (root / "acme" / "mail.json").write_text(json.dumps({"user": "a@gmail.com", "pass_file": str(root / "p")}))
+                a = firmail._acct()
+                self.assertEqual((a["user"], a["smtp"], a["append_sent"]), ("a@gmail.com", "smtp.gmail.com", False))
+                self.assertEqual(a["drafts"], root / "acme" / "mail-drafts.json")
+                self.assertTrue(firmail.draft("x@example.com", "Hi", "Body").startswith("Draft D1 is waiting for the operator"))   # no Telegram: dashboard approval
+        finally:
+            company.ROOT = old

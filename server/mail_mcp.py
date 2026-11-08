@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCP server (stdio, newline-delimited JSON-RPC) giving the law firm's agents their email: list, read, send.
+"""MCP server (stdio, newline-delimited JSON-RPC) giving a company's agents their email (set NEXORA_COMPANY for any company but the law firm): list, read, send.
 
 A small model does not reliably follow notes about a command line, so the mailbox is offered as three ready
 tools. Sending needs the operator's one-time Telegram code, is logged in the vault and is copied to the Yahoo Sent folder.
@@ -13,13 +13,13 @@ import firmail  # noqa: E402
 
 S = lambda **p: {"type": "object", "properties": p, "required": [k for k, v in p.items() if not v.pop("optional", False)]}
 TOOLS = [
-    {"name": "mail_inbox", "description": "List the newest emails in the law firm's Yahoo mailbox (a_salamat@yahoo.com): id, date, sender, subject. "
+    {"name": "mail_inbox", "description": "List the newest emails in the company's mailbox: id, date, sender, subject. "
      "Use this to receive email. Read-only. Shows at most 50 at a time, newest first; use skip for older ones or query to find an old email by sender, subject or text.",
      "inputSchema": S(count={"type": "integer", "description": "How many, default 10, at most 50", "optional": True}, skip={"type": "integer", "description": "Skip this many of the newest, e.g. 50 for the next page", "optional": True},
                       query={"type": "string", "description": "Search sender, subject and text", "optional": True}, folder={"type": "string", "description": "Mail folder, default INBOX", "optional": True})},
-    {"name": "mail_read", "description": "Read one email from the law firm mailbox by the id that mail_inbox shows. Read-only.",
+    {"name": "mail_read", "description": "Read one email from the company mailbox by the id that mail_inbox shows. Read-only.",
      "inputSchema": S(id={"type": "string", "description": "The message id, digits only"}, folder={"type": "string", "description": "Same folder you listed, default INBOX", "optional": True})},
-    {"name": "mail_draft", "description": "Prepare an email from the law firm Yahoo mailbox for the operator's approval. Nothing is sent. The full text and a "
+    {"name": "mail_draft", "description": "Prepare an email from the company mailbox for the operator's approval. Nothing is sent. The full text and a "
      "one-time code go to the operator on Telegram; you are not given the code. Tell the operator it is waiting.",
      "inputSchema": S(to={"type": "string", "description": "One recipient email address"}, subject={"type": "string"}, body={"type": "string", "description": "Plain text, use real line breaks"},
                       matter={"type": "string", "description": "Matter reference if it concerns a case", "optional": True}, cc={"type": "string", "description": "One cc address", "optional": True})},
